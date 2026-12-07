@@ -17,7 +17,9 @@ git -C "$work/src" fetch -q --depth 1 https://github.com/wine-mirror/wine.git "r
 git -C "$work/src" checkout -q "$tag"
 for patch in "$repo"/patches/wine/*.patch; do git -C "$work/src" apply "$patch"; echo "applied $(basename "$patch")"; done
 mkdir "$work/build" && cd "$work/build"
-"$work/src/configure" -q --enable-archs=i386,x86_64 --without-x --without-freetype --with-gstreamer \
+# SSE2 maths like the runtime's own Kron4ek DLLs (their dsound.dll: ~2000 SSE instructions, ~60 x87).
+# gcc's i686 default is x87, which Box64 runs slower and which made the FIR ~1.5x slower in CI.
+i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse" "$work/src/configure" -q --enable-archs=i386,x86_64 --without-x --without-freetype --with-gstreamer \
     --without-alsa --without-pulse --without-oss --without-vulkan --without-opengl --without-gnutls \
     --without-krb5 --without-sane --without-usb --without-v4l2 --without-wayland --without-cups \
     --without-dbus --without-fontconfig --without-gphoto --without-netapi --without-pcap --without-pcsclite \
