@@ -1,7 +1,7 @@
 # Adapted from trasc-server-android backend/client_vulkan.py (commit 99e8c86f).
 # X3 changes: EverQuest asset/NPC helpers removed; 64-bit DXVK install added (verified against
 # payload-provenance.json) for the case where X3AP.exe is a 64-bit build, and a choice of DXVK
-# version (2.5.3 from TRASC's bundle, or upstream 3.1.1 pinned in the X3 payload lock).
+# version (2.5.3 from TRASC's bundle, or upstream 2.7.1 or 3.1.1 pinned in the X3 payload lock).
 """Pinned, APK-owned Turnip/DXVK selection, with explicit device verification."""
 import hashlib
 import json
@@ -17,7 +17,8 @@ X64_DLL = 'dxvk-d3d9-x64.dll'
 # DXVK version -> (32-bit d3d9.dll, 64-bit d3d9.dll) in the payload. 2.5.3's 32-bit DLL is TRASC's
 # bundled one (checked against vulkan-bundle.json); every other file is checked against
 # payload-provenance.json, which the build wrote after verifying the upstream release tarball.
-DXVK_VERSIONS = {'2.5.3': ('dxvk-d3d9.dll', X64_DLL), '3.1.1': ('dxvk-3.1.1-d3d9.dll', 'dxvk-3.1.1-d3d9-x64.dll')}
+DXVK_VERSIONS = {'2.5.3': ('dxvk-d3d9.dll', X64_DLL), '2.7.1': ('dxvk-2.7.1-d3d9.dll', 'dxvk-2.7.1-d3d9-x64.dll'),
+                 '3.1.1': ('dxvk-3.1.1-d3d9.dll', 'dxvk-3.1.1-d3d9-x64.dll')}
 DEFAULT_DXVK = '2.5.3'   # 3.1.1 crashed in vkCreateGraphicsPipelines on the Thor (0.1.13)
 
 

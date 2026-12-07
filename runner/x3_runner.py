@@ -343,8 +343,8 @@ def dxvk_configuration(request):
     """
     options = [] if request.get('vsync', False) else ['d3d9.presentInterval = 0']
     # Nothing above the frame bridge rate is seen. DXVK 3 reads dxvk.maxFrameRate first and
-    # falls back to d3d9.maxFrameRate; 2.5.3 only knows the d3d9 one.
-    key = 'd3d9' if request.get('dxvk_version', client_vulkan.DEFAULT_DXVK) == '2.5.3' else 'dxvk'
+    # falls back to d3d9.maxFrameRate; 2.5.3 and 2.7.1 only know the d3d9 one.
+    key = 'dxvk' if request.get('dxvk_version', client_vulkan.DEFAULT_DXVK).startswith('3.') else 'd3d9'
     options.append('%s.maxFrameRate = %d' % (key, request.get('display_fps', 60)))
     return '; '.join(options)
 
@@ -389,18 +389,18 @@ def fatal_launch_error(log, game=False):
     return None
 
 
-def clock_hint(report):
-    """A line for the status when the prime core runs held below its top clock.
+def clock_note(report):
+    """A neutral line for the status when the prime core runs below its top clock.
 
-    Fourteenth Thor run: CPU 7 was limited to 2477 of its 3187 MHz for the whole run, the kind of
-    cap a power mode sets. AYN's handhelds have Standard, Performance and High Performance modes
-    in their quick settings."""
+    The cap is the player's to set: a power mode, a governor tool such as ClusterTune, or heat.
+    The app works within it; the line only records it, so logs read the right way (a 2477 MHz
+    ceiling held all session is a setting, one that drops mid-session is heat)."""
     top = report.get('cpu_max_mhz')
     limits = [band['cpu_limit_mhz']['max'] for name, band in report.items()
               if isinstance(band, dict) and 'cpu_limit_mhz' in band]
     if not top or not limits or max(limits) >= 0.92 * top: return None
-    return ('%s is held at %d of its %d MHz (power mode or heat). On the Thor, High Performance mode '
-            'in the quick settings lifts it.' % (report.get('cpu') or 'The fastest core', max(limits), top))
+    return ('%s runs with a ceiling of %d of its %d MHz (power mode, governor settings or heat).'
+            % (report.get('cpu') or 'The fastest core', max(limits), top))
 
 
 def frame_band(wine_log, cap, now=None):
@@ -664,6 +664,9 @@ DXVK_HUD_MODES = {'off': '0', 'fps': 'fps', 'full': 'devinfo,fps,frametimes,gpul
 # Turnip's rendering: automatic per render pass, or forced to system memory or to tile memory
 # (GMEM), to compare frame rates when the GPU is the limit.
 TURNIP_RENDERING = {'auto': '', 'sysmem': 'sysmem', 'gmem': 'gmem'}
+# Patch 0011: DirectSound resamples X3's 44.1 kHz buffers to the 48 kHz output with a 16-tap
+# polyphase filter ('sinc', about a third of the mixer's CPU time) or Wine's 66-tap FIR ('fir').
+AUDIO_RESAMPLERS = ('sinc', 'fir')
 
 
 def validate_request(request, game=GAME):
@@ -680,6 +683,7 @@ def validate_request(request, game=GAME):
         if not isinstance(request.get(key, False), bool): raise ValueError('Invalid option: ' + key)
     if request.get('dxvk_hud', 'off') not in DXVK_HUD_MODES: raise ValueError('Invalid option: dxvk_hud')
     if request.get('turnip_rendering', 'auto') not in TURNIP_RENDERING: raise ValueError('Invalid option: turnip_rendering')
+    if request.get('audio_resampler', 'sinc') not in AUDIO_RESAMPLERS: raise ValueError('Invalid option: audio_resampler')
     arguments = request.get('arguments', [])
     if (not isinstance(arguments, list) or len(arguments) > 32
             or any(not isinstance(a, str) or len(a) > 512 or '\0' in a for a in arguments)):
@@ -777,7 +781,9 @@ class Supervisor:
             self.env['DXVK_CONFIG'] = self.status['dxvk_configuration'] = dxvk_configuration(request)
         else:
             self.env['WINEDLLOVERRIDES'] += ';d3d9=b'
-        if request.get('audio', True): client_audio.configure_environment(self.env, SESSION)
+        if request.get('audio', True):
+            client_audio.configure_environment(self.env, SESSION)
+            self.env['WINEDSOUNDRESAMPLER'] = self.status['audio_resampler'] = request.get('audio_resampler', 'sinc')
         else: self.env['WINEDLLOVERRIDES'] += ';winepulse.drv=d;winealsa.drv=d'
 
     def configure_cpu(self):
@@ -1076,8 +1082,8 @@ class Supervisor:
                     # For the in-game overlay and the second screen: this second's numbers.
                     self.status['clock_now'] = dict(clocks.last, cpu_max_mhz=report.get('cpu_max_mhz'),
                                                     main_thread_busy_percent=round(100 * sum(recent) / max(len(recent), 1)))
-                    hint = clock_hint(report)
-                    if hint: self.status['performance_hint'] = hint
+                    note = clock_note(report)
+                    if note: self.status['clock_note'] = note
             else:
                 self.profile.sample('loading')
             ticks += 1
@@ -1104,7 +1110,7 @@ class Supervisor:
                 if t['tid'] == t['pid'] and t['name'].lower() == self.game_name[:15].lower()]
         if main:
             self.profile.pid = main[0]['pid']
-            # The app's performance hint session (0.1.15) asks Android to clock this thread up.
+            # The app's performance hint session (0.1.15; opt-in since 0.1.16) uses this thread id.
             self.status['game_main_tid'] = main[0]['pid']
         if main and self.spin.observe(main[0], seconds) and 'warning' not in self.status:
             profile = self.request.get('cpu_profile', DEFAULT_CPU_PROFILE)

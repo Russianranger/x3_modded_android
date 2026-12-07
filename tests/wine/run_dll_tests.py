@@ -12,8 +12,13 @@ programs and wine-dlls.json from scripts/build_wine_dlls.sh; FIXTURES is tests/m
    device has it: created with winegstreamer disabled, then its filters registered as the runner
    does. With every patched DLL in place, all scenarios must pass. The stock results are printed
    for comparison and must show the problems the patches are for.
+3. dstest.exe plays tones through DirectSound into an ALSA file sink shaped like the device's
+   output (48 kHz, 16-bit stereo through ALSA's plug). Patch 0011's resampler must keep every tone
+   at least 60 dB above everything else and use clearly less CPU time than the stock mixer; with
+   WINEDSOUNDRESAMPLER=fir the patched DLL must sound like the stock one.
+DirectSound's suites and dstest run with that sink, so they have a device to play to.
 """
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import array, json, math, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 root, dlls, fixtures = (pathlib.Path(p).resolve() for p in sys.argv[1:4])
 wine = root / "bin" / "wine"
@@ -24,7 +29,15 @@ manifest = json.loads((dlls / "wine-dlls.json").read_text())
 SUITES = {
     "amstream": ("amstream_test.exe", ["amstream"], True),
     "winegstreamer": ("quartz_test.exe", ["mpegvideo", "mpegsplit", "mpegaudio", "mpeglayer3"], False),
+    "dsound": ("dsound_test.exe", ["dsound", "dsound8", "ds3d", "ds3d8", "propset"], False),
 }
+# dstest tones (buffer rate:tone Hz) and the load for the CPU comparison: X3's 44.1 kHz voices
+TONES = ["44100:1000", "44100:5000", "44100:10000", "44100:15000", "22050:5000"]
+LOAD = ["44100:440:2", "44100:1000:2", "44100:3000", "44100:250:2", "44100:700", "44100:2000:2", "22050:500", "44100:6000:2"]
+SINK = pathlib.Path(tempfile.mkdtemp(prefix="alsa-"))
+(SINK / ".asoundrc").write_text(
+    'pcm.!default { type plug slave { pcm "capture" format S16_LE rate 48000 channels 2 } }\n'
+    f'pcm.capture {{ type file slave.pcm "null" file "{SINK / "out.raw"}" format "raw" }}\n')
 # name, arguments, what the stock DLLs are expected to do
 SCENARIOS = [
     ("sector music (44.1 kHz MP3)", ["audio", "music-44k.mp3", "44100", "2"], "pass"),
@@ -37,8 +50,11 @@ SCENARIOS = [
 ]
 
 
-def wine_env(prefix, debug="-all"):
-    return dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG=debug, WINEDLLOVERRIDES="mscoree,mshtml=")
+def wine_env(prefix, debug="-all", sound=False):
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG=debug, WINEDLLOVERRIDES="mscoree,mshtml=")
+    if sound:   # ALSA reads ~/.asoundrc: the file sink. No PulseAudio server, so winealsa.drv plays.
+        env.update(HOME=str(SINK), WINEDLLOVERRIDES="mscoree,mshtml=;winepulse.drv=d")
+    return env
 
 
 def new_prefix(device_like=False):
@@ -58,10 +74,18 @@ def finish(prefix):
     shutil.rmtree(prefix, ignore_errors=True)
 
 
+def in_prefix(prefix, program):
+    """A copy of a test program on the prefix's C: drive. Next to the DLLs it would load the patched
+    one from its own folder (dsound_test.exe imports dsound.dll), stock run or not."""
+    copy = prefix / "drive_c" / program
+    shutil.copy2(dlls / program, copy)
+    return copy
+
+
 def run_suite(program, test, dll):
     prefix = new_prefix()
-    env = wine_env(prefix, "-all,trace+loaddll")   # which DLL the test really loaded
-    result = subprocess.run([str(wine), str(dlls / program), test], env=env, capture_output=True, text=True,
+    env = wine_env(prefix, "-all,trace+loaddll", sound=dll == "dsound")   # which DLL the test really loaded
+    result = subprocess.run([str(wine), str(in_prefix(prefix, program)), test], env=env, capture_output=True, text=True,
                             errors="replace", timeout=900)
     finish(prefix)
     output = result.stdout + result.stderr
@@ -118,6 +142,47 @@ def run_scenarios(label):
     return results, registered
 
 
+def tone_snr(path, hz):
+    """Tone level against everything else, in dB, over one second from half a second in."""
+    data = path.read_bytes()
+    samples = array.array("h"); samples.frombytes(data[: len(data) // 4 * 4])
+    left = samples[0::2]
+    start = next((i for i, v in enumerate(left) if abs(v) > 8), None)
+    if start is None or len(left) < start + 72000: return None
+    x = left[start + 24000: start + 72000]
+    n, w = len(x), 2 * math.pi * hz / 48000
+    c = [math.cos(w * i) for i in range(n)]; s = [math.sin(w * i) for i in range(n)]
+    a = 2 * sum(v * k for v, k in zip(x, c)) / n; b = 2 * sum(v * k for v, k in zip(x, s)) / n
+    mean = sum(x) / n
+    tone = sum((a * ci + b * si) ** 2 for ci, si in zip(c, s))
+    rest = sum((v - mean - a * ci - b * si) ** 2 for v, ci, si in zip(x, c, s))
+    return 10 * math.log10(tone / max(rest, 1e-9))
+
+
+def run_dstest(prefix, mode, seconds, specs):
+    (SINK / "out.raw").unlink(missing_ok=True)
+    env = dict(wine_env(prefix, sound=True), WINEDSOUNDRESAMPLER=mode)
+    result = subprocess.run([str(wine), str(in_prefix(prefix, "dstest.exe")), str(seconds), *specs], env=env,
+                            capture_output=True, text=True, errors="replace", timeout=300)
+    cpu = re.search(r"cpu ([\d.]+) s", result.stdout)
+    return (float(cpu[1]) if cpu else None), result.stdout.strip()
+
+
+def run_resampler(label, mode):
+    prefix = new_prefix()
+    snrs = {}
+    for spec in TONES:
+        run_dstest(prefix, mode, 2, [spec])
+        out = SINK / "out.raw"
+        snrs[spec] = tone_snr(out, int(spec.split(":")[1])) if out.is_file() else None
+    cpus = [run_dstest(prefix, mode, 5, LOAD)[0] for _ in range(2)]
+    finish(prefix)
+    cpu = min((c for c in cpus if c is not None), default=None)
+    print(f"--- dstest {label}: " + ", ".join(f"{k} {'%.1f dB' % v if v is not None else 'no sound'}" for k, v in snrs.items())
+          + f"; mixing CPU {cpu} s over 5 s ({cpus})")
+    return snrs, cpu
+
+
 stock_dir = pathlib.Path(tempfile.mkdtemp(prefix="stock-"))   # outside lib/wine: wineboot registers what it finds there
 for name in manifest["dlls"]:
     shutil.copy2(target / name, stock_dir / name)
@@ -152,6 +217,23 @@ try:
         if needs_fix and not any_fixed:
             ok = False
             print(f"{dll}: the patches' regression tests did not fail with the stock DLL")
+
+    if "dsound.dll" in manifest["dlls"]:
+        install(False)
+        stock_snr, stock_cpu = run_resampler("stock", "sinc")
+        install(True)
+        patched_snr, patched_cpu = run_resampler("patched", "sinc")
+        fir_snr, _ = run_resampler("patched, WINEDSOUNDRESAMPLER=fir", "fir")
+        for spec in TONES:
+            if patched_snr[spec] is None or patched_snr[spec] < 60:
+                ok = False
+                print(f"dstest: {spec}: the patched resampler is too noisy or silent ({patched_snr[spec]})")
+            if fir_snr[spec] is None or stock_snr[spec] is None or abs(fir_snr[spec] - stock_snr[spec]) > 1.5:
+                ok = False
+                print(f"dstest: {spec}: WINEDSOUNDRESAMPLER=fir does not match the stock DLL ({fir_snr[spec]} vs {stock_snr[spec]})")
+        if stock_cpu is None or patched_cpu is None or patched_cpu > 0.7 * stock_cpu:
+            ok = False
+            print(f"dstest: the patched mixer did not save CPU time ({patched_cpu} s against {stock_cpu} s)")
 
     install(False)
     stock_results, _ = run_scenarios("stock DLLs")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build patched Wine 10.0 DLLs (32-bit PE) for the runtime's Kron4ek Wine 10.0 WoW64 build,
 # plus their Wine conformance tests, from the wine-10.0 tag + patches/wine/*.patch, and the
-# x3media test program (tests/wine/x3media.c).
+# x3media and dstest test programs (tests/wine/x3media.c, tests/wine/dstest.c).
 # Only PE sides are built: winegstreamer.dll keeps talking to the runtime's own winegstreamer.so,
 # which is the same 10.0 source, so the unix-call table matches.
 # Needs: i686- and x86_64-w64-mingw32-gcc, gcc, flex, bison, make, GStreamer development files
@@ -10,7 +10,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mkdir -p "${1:?usage: build_wine_dlls.sh OUTDIR}" && cd "$1" && pwd)
 tag=wine-10.0
-dlls=(amstream winegstreamer)   # patched by patches/wine; tests/wine/run_dll_tests.py knows their suites
+dlls=(amstream winegstreamer dsound)   # patched by patches/wine; tests/wine/run_dll_tests.py knows their suites
 work=$(mktemp -d)
 git -C "$work" init -q src
 git -C "$work/src" fetch -q --depth 1 https://github.com/wine-mirror/wine.git "refs/tags/$tag:refs/tags/$tag"
@@ -23,12 +23,15 @@ mkdir "$work/build" && cd "$work/build"
     --without-dbus --without-fontconfig --without-gphoto --without-netapi --without-pcap --without-pcsclite \
     --without-sdl --without-udev --without-unwind --without-capi --without-inotify --without-xcomposite >/dev/null
 grep -q "^enable_winegstreamer *= *no" Makefile 2>/dev/null && { echo "configure left winegstreamer out (GStreamer development files missing?)" >&2; exit 1; }
-targets=(dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe)
+targets=(dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe
+         dlls/dsound/tests/i386-windows/dsound_test.exe)
 for dll in "${dlls[@]}"; do targets+=("dlls/$dll/i386-windows/$dll.dll"); done
 make -s -j"$(nproc)" "${targets[@]}"
 for dll in "${dlls[@]}"; do cp "dlls/$dll/i386-windows/$dll.dll" "$out/"; done
-cp dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe "$out/"
+cp dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe \
+   dlls/dsound/tests/i386-windows/dsound_test.exe "$out/"
 i686-w64-mingw32-gcc -municode -O2 -Wall -o "$out/x3media.exe" "$repo/tests/wine/x3media.c" -lole32 -luuid -lstrmiids -lddraw
+i686-w64-mingw32-gcc -O2 -Wall -o "$out/dstest.exe" "$repo/tests/wine/dstest.c" -ldsound -luser32
 python3 -I - "$out" "$tag" "$repo" "${dlls[@]}" <<'PY'
 import hashlib, json, pathlib, sys
 out, tag, repo, dlls = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3]), sys.argv[4:]

@@ -23,6 +23,10 @@
     "dxvk_3_1_1": {
       "url": "https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.gz",
       "sha256": "40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608"
+    },
+    "dxvk_2_7_1": {
+      "url": "https://github.com/doitsujin/dxvk/releases/download/v2.7.1/dxvk-2.7.1.tar.gz",
+      "sha256": "d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87"
     }
   },
   "files": {
@@ -43,7 +47,9 @@
     "assets/payload/presentation-notices.txt": {"source": "trasc_apk", "member": "assets/presentation-notices.txt", "sha256": "a9f1f28b99e94873059745ef6de2bafc74bd08b58a1629de25a2fb9806cf5666"},
     "assets/payload/dxvk-d3d9-x64.dll": {"source": "dxvk", "member": "dxvk-2.5.3/x64/d3d9.dll", "sha256": "0429fe4e1083e0c65080be46dd90e91c34d6486f78dfbef6f90275e77ef8e600"},
     "assets/payload/dxvk-3.1.1-d3d9.dll": {"source": "dxvk_3_1_1", "member": "dxvk-3.1.1/x32/d3d9.dll", "sha256": "265888c31ca78dffa290c39cb7e50bfb02762590e41927906e46fb32f01497fa"},
-    "assets/payload/dxvk-3.1.1-d3d9-x64.dll": {"source": "dxvk_3_1_1", "member": "dxvk-3.1.1/x64/d3d9.dll", "sha256": "c126316f7478eaff1ad8087702eda5930f2400187b9c8b3592219c34f6632780"}
+    "assets/payload/dxvk-3.1.1-d3d9-x64.dll": {"source": "dxvk_3_1_1", "member": "dxvk-3.1.1/x64/d3d9.dll", "sha256": "c126316f7478eaff1ad8087702eda5930f2400187b9c8b3592219c34f6632780"},
+    "assets/payload/dxvk-2.7.1-d3d9.dll": {"source": "dxvk_2_7_1", "member": "dxvk-2.7.1/x32/d3d9.dll", "sha256": "00ecd422b3b12e9d3b309785f3f19431405389d80eb4a37018ebc63e2d87d900"},
+    "assets/payload/dxvk-2.7.1-d3d9-x64.dll": {"source": "dxvk_2_7_1", "member": "dxvk-2.7.1/x64/d3d9.dll", "sha256": "2740233a94774fa64a1e07c6eaf94f67027a3c7594ff3b48f7a1c9801777e5a9"}
   },
   "cross_checks": [
     {"source": "dxvk", "member": "dxvk-2.5.3/x32/d3d9.dll", "equals": "assets/payload/dxvk-d3d9.dll",

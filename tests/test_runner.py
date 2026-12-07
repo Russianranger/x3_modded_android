@@ -201,6 +201,8 @@ class FirstDeviceRunTests(unittest.TestCase):
         new = x3_runner.dxvk_configuration({"display_fps": 60, "dxvk_version": "3.1.1"})
         self.assertEqual(new, "d3d9.presentInterval = 0; dxvk.maxFrameRate = 60")
         self.assertEqual(x3_runner.dxvk_configuration({"display_fps": 30, "vsync": True}), "d3d9.maxFrameRate = 30")
+        # 2.7.1's d3d9.dll has no dxvk.maxFrameRate string: it still reads the d3d9 key
+        self.assertIn("d3d9.maxFrameRate = 60", x3_runner.dxvk_configuration({"display_fps": 60, "dxvk_version": "2.7.1"}))
         request = dict(mode="game", program="X3AP.exe", resolution="1280x720", vsync="yes")
         with self.assertRaisesRegex(ValueError, "vsync"):
             x3_runner.validate_request(request)
@@ -229,7 +231,7 @@ class FirstDeviceRunTests(unittest.TestCase):
 
     def test_hud_and_gpu_rendering_options_are_checked(self):
         request = dict(mode="game", program="X3AP.exe", resolution="1280x720")
-        for key, bad in (("dxvk_hud", "loud"), ("turnip_rendering", "fast")):
+        for key, bad in (("dxvk_hud", "loud"), ("turnip_rendering", "fast"), ("audio_resampler", "linear")):
             with self.assertRaisesRegex(ValueError, key):
                 x3_runner.validate_request(dict(request, **{key: bad}))
         self.assertEqual(x3_runner.DXVK_HUD_MODES["off"], "0")
@@ -238,6 +240,7 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertEqual(x3_runner.DXVK_HUD_MODES[True], "devinfo,fps,compiler")   # launchers before 0.1.15
         self.assertEqual(x3_runner.TURNIP_RENDERING["sysmem"], "sysmem")
         self.assertEqual(x3_runner.TURNIP_RENDERING["auto"], "")
+        self.assertEqual(x3_runner.AUDIO_RESAMPLERS, ("sinc", "fir"))
 
     def test_box64_reports_faults_while_dxvk_3_is_tried(self):
         rc = x3_runner.box64_rc("X3AP.exe", "fast", {"BOX64_SHOWSEGV": "1", "BOX64_SHOWBT": "1"})
@@ -252,6 +255,8 @@ class FirstDeviceRunTests(unittest.TestCase):
             root = Path(folder)
             self.assertEqual(client_vulkan.cache_paths(root, "24.3.4")[0].name, "dxvk")
             self.assertEqual(client_vulkan.cache_paths(root, "26.0.0", "3.1.1")[0].name, "dxvk-3.1.1-turnip-26.0.0")
+            self.assertEqual(client_vulkan.cache_paths(root, "26.0.0", "2.7.1")[0].name, "dxvk-2.7.1-turnip-26.0.0")
+            self.assertEqual(client_vulkan.dxvk_files("2.7.1"), ("dxvk-2.7.1-d3d9.dll", "dxvk-2.7.1-d3d9-x64.dll"))
             env = {"WINEDLLOVERRIDES": ""}
             client_vulkan.configure_environment(env, root, root, root, "26.0.0", "3.1.1")
             self.assertEqual(env["DXVK_SHADER_CACHE_PATH"], str(root / "x3-cache" / "dxvk-3.1.1-turnip-26.0.0"))
@@ -613,14 +618,17 @@ class MainThreadProfileTests(unittest.TestCase):
             clocks.sample("at_cap")
             self.assertEqual(clocks.last, {"cpu_mhz": 2400, "cpu_limit_mhz": 3360, "gpu_busy_percent": 37, "gpu_mhz": 680, "gpu_limit_mhz": 550})
 
-    def test_a_capped_prime_core_gives_a_performance_hint(self):
+    def test_a_capped_prime_core_is_noted_without_advice(self):
         capped = {"cpu": "cpu7", "cpu_max_mhz": 3187, "gpu_readable": True,
                   "below_cap": {"samples": 42, "cpu_limit_mhz": {"mean": 2477, "min": 2477, "max": 2477}}}
-        self.assertIn("2477 of its 3187 MHz", x3_runner.clock_hint(capped))
-        self.assertIn("High Performance", x3_runner.clock_hint(capped))
+        note = x3_runner.clock_note(capped)
+        self.assertIn("2477 of its 3187 MHz", note)
+        # The player sets the ceiling (ClusterTune, power mode); the app does not ask to raise it.
+        self.assertNotIn("High Performance", note)
+        self.assertNotIn("lift", note)
         free = {"cpu": "cpu7", "cpu_max_mhz": 3187, "at_cap": {"samples": 9, "cpu_limit_mhz": {"mean": 3187, "min": 3187, "max": 3187}}}
-        self.assertIsNone(x3_runner.clock_hint(free))
-        self.assertIsNone(x3_runner.clock_hint({"cpu": None, "cpu_max_mhz": None}))
+        self.assertIsNone(x3_runner.clock_note(free))
+        self.assertIsNone(x3_runner.clock_note({"cpu": None, "cpu_max_mhz": None}))
 
     def test_a_thread_that_went_away_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:

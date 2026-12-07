@@ -51,7 +51,10 @@ public final class GameActivity extends Activity {
             if(surface.has("surface_posts_per_second"))surfaceRate=surface.optDouble("surface_posts_per_second");
         }catch(org.json.JSONException ignored){}
         updatePerfOverlay(launch);
-        if(launch!=null&&PerformanceBoost.available()&&runtime.alive()){
+        // Opt-in (Options > Power and clocks): a hint session lets Android clock X3's thread up sooner,
+        // within the player's limits but at a cost in power and heat.
+        if(!prefs.getBoolean("performance_hints",false)){boost.close();boost.state="off (Options > Power and clocks)";}
+        else if(launch!=null&&PerformanceBoost.available()&&runtime.alive()){
             JSONObject present=launch.optJSONObject("wine_present");
             boost.update(GameActivity.this,launch.optInt("game_main_tid"),present==null?0:present.optDouble("per_second"),displayRate());
         }
@@ -72,7 +75,7 @@ public final class GameActivity extends Activity {
             if(pauses!=null&&pauses.length()>0)   // a pause in presenting = a loading screen
                 text.append(String.format(java.util.Locale.ROOT," · last load %.0f s",pauses.optDouble(pauses.length()-1)));
             if(launch.has("warning"))text.append("\n").append(launch.optString("warning"));
-            if(launch.has("performance_hint"))text.append("\n").append(launch.optString("performance_hint"));
+            if(launch.has("clock_note"))text.append("\n").append(launch.optString("clock_note"));
         }
         if(secondScreen!=null)text.append("\nSecond screen: ").append(secondScreen.state);
         if(PerformanceBoost.available())text.append("\nPerformance hints: ").append(boost.state);

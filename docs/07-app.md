@@ -88,14 +88,16 @@ PRoot rootfs (TRASC client runtime)
    - **GPU rendering mode** (Options, Turnip only): Automatic, or Turnip forced to system
      memory or to tile memory (`TU_DEBUG=sysmem` / `gmem`), to compare frame rates when the GPU
      is the limit.
-   - **Performance hints** (automatic, 0.1.15): the game screen opens an Android performance
-     hint session for X3's main thread, with one frame as its budget, and reports the frame
-     time each second, so Android clocks the thread up when frames run long. The game menu
-     shows whether Android accepted it.
-   - Set the Thor to **High Performance** (pull the quick settings down twice). In two runs the
-     fastest core was held at 2477 of its 3187 MHz, the GPU stayed near its lowest clock, and
-     Android took the fastest core away half the time. The game menu's status says when the core
-     runs capped, and the detailed overlay shows the clocks live.
+   - **Clocks and power:** the app works within whatever CPU and GPU limits your power mode or
+     governor tool (ClusterTune and the like) sets, and never asks to raise them. The game
+     menu's status notes the fastest core's ceiling (`clock_note`) so logs show whether a limit
+     was a setting or heat, and the detailed overlay shows the clocks live.
+   - **Performance hints** (Options > Power and clocks, off by default since 0.1.16): an Android
+     performance hint session for X3's main thread, with one frame as its budget and the frame
+     time reported each second. Within your limits, Android then clocks the thread up sooner
+     when frames run long, which costs power and heat. The game menu shows its state.
+   - **Sound resampling** (Options > Sound and controls, 0.1.16): **Efficient** (default) uses
+     patch 0011's 16-tap filter for X3's 44.1 kHz sounds; **Wine** uses Wine's own 66-tap FIR.
    - The first launch creates the Wine prefix, so it takes longer than later ones.
    - **CPU emulation** sets Box64's code translator for X3AP.exe only:
      - **fast** (default since 0.1.11): bigger translated blocks that also cover Windows code,
@@ -110,7 +112,10 @@ PRoot rootfs (TRASC client runtime)
      0.1.7 hang looked like.
    - The in-game status line shows **last load N s**: the last stretch without a frame, taken from
      Wine's present trace. It's the number to compare between profiles.
-   - **DXVK** (0.1.13): **2.5.3** (default again since 0.1.14) or **3.1.1** (experiment). DXVK 3
+   - **DXVK** (0.1.13): **2.5.3** (default again since 0.1.14), **2.7.1** (experiment, 0.1.16)
+     or **3.1.1** (experiment). 2.7.1 has DXVK's rewritten descriptor handling and newer D3D9
+     paths, needs `VK_KHR_maintenance5` (Turnip 26 has it), and no longer has the state cache
+     that lets 2.5.3 rebuild its pipelines at start, so expect more stutter in its first minutes. DXVK 3
      spends less CPU per Direct3D 9 call, and on the Thor that CPU time is X3's main thread. But
      in 0.1.13, 3.1.1 crashed X3 inside `vkCreateGraphicsPipelines` soon after the menu
      appeared. With 3.1.1 chosen, Box64 now logs any fault in X3 with native and emulated
@@ -187,7 +192,8 @@ files) live in `winegstreamer`, which needs GStreamer.
 ### Patched Wine DLLs
 
 X3 plays its media through Wine's DirectShow media streams (`amstream.dll`) and Wine's GStreamer
-filters (`winegstreamer.dll`). `patches/wine/` holds fixes for both, found on the Thor:
+filters (`winegstreamer.dll`), and its sound through DirectSound (`dsound.dll`). `patches/wine/`
+holds fixes and savings for all three, found on the Thor:
 
 - **0001, amstream:** X3 creates its comms face samples on its own surfaces after the video
   graph is already running, which changes the stream's pixel format. Wine 10.0 then tried to
@@ -238,6 +244,18 @@ filters (`winegstreamer.dll`). `patches/wine/` holds fixes for both, found on th
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0011, dsound:** X3 plays its sounds from 44.1 kHz buffers into a 48 kHz device, and
+  DirectSound resamples every voice with a 7907-point FIR: about 66 taps per output sample and
+  channel, with two 64-bit divisions per sample. On the Thor that runs as emulated x86 and the
+  mixer took 13-48 % of a core. Buffers slower than the device rate now go through a 16-tap
+  Kaiser-windowed sinc (cutoff 0.45 of the input rate, 256 phases with linear interpolation).
+  In Wine's own mixer, tones from 1 to 15 kHz at 44.1 kHz come out 78-84 dB above everything
+  else (the FIR: 83-87 dB), and the mixer uses about a third of the CPU time. Buffers faster
+  than the device keep the FIR. `WINEDSOUNDRESAMPLER=fir` (or `Resampler`=`fir` under
+  `HKCU\Software\Wine\DirectSound`) restores the FIR everywhere; the launcher's **Sound
+  resampling** option sets it. CI plays tones through stock and patched DirectSound into an
+  ALSA file sink shaped like the device output and checks quality and CPU time, and runs Wine's
+  DirectSound suites with the same sink.
 - **0010, winegstreamer:** 0.1.14's logs showed the time codes right but GStreamer's MPEG-PS
   demuxer landing far from where it was sent: 2.8 s past the start of a preroll (the face came
   1.4 s late), and 12.6 s before another, which 0009 took for bad time codes, falling back to
@@ -815,7 +833,8 @@ before: 146 s, median 32).
 - DXVK 2.5.3 is the default again. With 3.1.1, Box64 reports faults with backtraces
   (`BOX64_SHOWSEGV`, `BOX64_SHOWBT`), and a winevulkan assert stops the launch with a message.
 - The main thread falls back to the big cores (`big_cpus`, `main_thread_big_core_fallbacks`).
-- `performance_hint` on the status line when the prime core is held below 92% of its top clock.
+- `performance_hint` on the status line when the prime core is held below 92% of its top clock
+  (0.1.16: `clock_note`, a neutral note).
 
 ### 6 December 2026, AYN Thor, build 0.1.14 (DXVK 2.5.3, fastest CPU profile)
 
@@ -853,3 +872,16 @@ before: 146 s, median 32).
   load) in the state for the overlay.
 - Exported logs carry the device's performance-related settings, Android's thermal status and
   the displays it reports.
+
+**Changes in 0.1.16:**
+
+- The app no longer recommends High Performance mode. It runs within the limits you set (a
+  power mode or a governor tool such as ClusterTune); the status line only notes the fastest
+  core's ceiling (`clock_note`).
+- Android performance hints are opt-in (Options > Power and clocks), off by default: within
+  your limits they make Android clock X3's thread up sooner, for more power and heat.
+- Patch 0011: DirectSound resamples X3's 44.1 kHz voices with a 16-tap polyphase filter instead
+  of Wine's 66-tap FIR: about a third of the mixer's CPU time, near-identical sound. The
+  launcher's **Sound resampling** option switches back. CI checks tone quality and CPU time
+  against the stock DLL and runs Wine's DirectSound suites.
+- DXVK 2.7.1 as a third choice (pinned upstream release, checked against its hash).

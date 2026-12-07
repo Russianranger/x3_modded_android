@@ -20,8 +20,8 @@ final class GameRuntime {
     private static final String[] RUNNER={"x3_runner.py","client_audio.py","client_vulkan.py","client_presentation.py","client_xauthority.py",
         "client_metrics.py","log_retention.py","runtime_probe.py","pe_info.py"};
     private static final String[] PAYLOAD={"libasound_module_pcm_trasc.so","audio-bundle.json","turnip.so","turnip-26.0.0.so","vulkan-probe",
-        "dxvk-d3d9.dll","dxvk-d3d9-x64.dll","dxvk-3.1.1-d3d9.dll","dxvk-3.1.1-d3d9-x64.dll","vulkan-bundle.json","wineserver","wineserver-patch.json","x11-frame-bridge","presentation-bundle.json",
-        "payload-provenance.json","box64","box64-build.json","x3pin.exe","wintools-build.json","amstream.dll","winegstreamer.dll","wine-dlls.json"};
+        "dxvk-d3d9.dll","dxvk-d3d9-x64.dll","dxvk-2.7.1-d3d9.dll","dxvk-2.7.1-d3d9-x64.dll","dxvk-3.1.1-d3d9.dll","dxvk-3.1.1-d3d9-x64.dll","vulkan-bundle.json","wineserver","wineserver-patch.json","x11-frame-bridge","presentation-bundle.json",
+        "payload-provenance.json","box64","box64-build.json","x3pin.exe","wintools-build.json","amstream.dll","winegstreamer.dll","dsound.dll","wine-dlls.json"};
     private static final String[] EXECUTABLE={"vulkan-probe","wineserver","x11-frame-bridge","box64"};
     final Context context;
     final AppPaths paths;
@@ -111,6 +111,7 @@ final class GameRuntime {
                 .put("presentation_mode",presentation).put("display_fps",options.optInt("display_fps",60))
                 .put("audio",options.optBoolean("audio",true)).put("dxvk_hud",options.optString("dxvk_hud","off"))
                 .put("turnip_rendering",options.optString("turnip_rendering","auto"))
+                .put("audio_resampler",options.optString("audio_resampler","sinc"))
                 .put("cpu_profile",options.optString("cpu_profile","fast")).put("cpu_affinity","prime")
                 .put("runtime_mode",options.optString("runtime_mode","auto"))
                 .put("diagnostic_logging",options.optBoolean("diagnostic_logging",false))
@@ -129,9 +130,11 @@ final class GameRuntime {
                 // Patched build of the runtime's own Box64 commit (patches/box64; runner verifies its hash).
                 "-b",new File(paths.backend,"box64").getPath()+":/usr/local/bin/box64",
                 // Patched Wine 10.0 builtins (patches/wine): comms video and audio formats in amstream,
-                // seeking in winegstreamer's DirectShow decoders. The runner checks both hashes.
+                // seeking in winegstreamer's DirectShow decoders, DirectSound's cheaper resampler.
+                // The runner checks every hash.
                 "-b",new File(paths.backend,"amstream.dll").getPath()+":/opt/wine/lib/wine/i386-windows/amstream.dll",
                 "-b",new File(paths.backend,"winegstreamer.dll").getPath()+":/opt/wine/lib/wine/i386-windows/winegstreamer.dll",
+                "-b",new File(paths.backend,"dsound.dll").getPath()+":/opt/wine/lib/wine/i386-windows/dsound.dll",
                 "-b","/dev","-b","/proc","-b","/sys",
                 "-b",paths.game.getPath()+":/game","-b",paths.prefix.getPath()+":/prefix","-b",paths.saves.getPath()+":/saves","-b",run.getPath()+":/session",
                 "-b",paths.logs.getPath()+":/logs","-b",paths.backend.getPath()+":/opt/x3","-b",tmp.getPath()+":/tmp",

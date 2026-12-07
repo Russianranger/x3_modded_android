@@ -1,0 +1,180 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] dsound: Resample buffers slower than the device rate with a 16-tap polyphase filter.
+
+X3 plays its sounds from 44.1 kHz buffers into a 48 kHz device. DirectSound resamples each
+voice with its 7907-point FIR: about 66 taps per output sample and channel, plus as many
+interpolated coefficients, with two 64-bit divisions per output sample. Under Box64 on the
+Thor that is emulated x86 code, and the mixer thread took 13-48% of a core in the device runs.
+
+For buffers that play slower than the device rate, use a 16-tap Kaiser-windowed sinc (cutoff
+0.45 of the input rate, beta 7) with linear interpolation between 256 phases, and step through
+the input with an integer accumulator. Wine's own mixer tests at 44.1 kHz into 48 kHz: tones
+from 1 to 15 kHz come out 78-84 dB above everything else (FIR: 83-87 dB); the mixer thread
+uses about a third of the CPU time it did. Buffers faster than the device rate keep the FIR,
+which also cuts what would alias.
+
+"Resampler" under HKCU\Software\Wine\DirectSound (or the AppDefaults key), or the
+WINEDSOUNDRESAMPLER environment variable, set to "fir" brings back the FIR for every buffer.
+---
+ dlls/dsound/dsound_main.c    | 11 +++++
+ dlls/dsound/dsound_private.h |  1 +
+ dlls/dsound/mixer.c          | 87 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 98 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/dsound/dsound_main.c b/dlls/dsound/dsound_main.c
+index bb373a4..040351a 100644
+--- a/dlls/dsound/dsound_main.c
++++ b/dlls/dsound/dsound_main.c
+@@ -83,6 +83,9 @@ const WCHAR wine_vxd_drv[] = L"winemm.vxd";
+ 
+ /* All default settings, you most likely don't want to touch these, see wiki on UsefulRegistryKeys */
+ int ds_hel_buflen = 32768 * 2;
++/* FALSE: buffers played slower than the device rate go through a 16-tap polyphase filter
++ * instead of the 7907-point FIR (about 66 taps per output sample and channel). */
++BOOL ds_resampler_fir = FALSE;
+ 
+ /*
+  * Get a config key from either the app-specific or the default config
+@@ -134,10 +137,18 @@ void setup_dsound_options(void)
+     if (!get_config_key( hkey, appkey, "HelBuflen", buffer, MAX_PATH ))
+         ds_hel_buflen = atoi(buffer);
+ 
++    /* "fir" or "sinc"; WINEDSOUNDRESAMPLER in the environment wins over the registry */
++    if (!get_config_key( hkey, appkey, "Resampler", buffer, MAX_PATH ))
++        ds_resampler_fir = !strcmp( buffer, "fir" );
++    len = GetEnvironmentVariableA( "WINEDSOUNDRESAMPLER", buffer, MAX_PATH );
++    if (len && len < MAX_PATH)
++        ds_resampler_fir = !strcmp( buffer, "fir" );
++
+     if (appkey) RegCloseKey( appkey );
+     if (hkey) RegCloseKey( hkey );
+ 
+     TRACE("ds_hel_buflen = %d\n", ds_hel_buflen);
++    TRACE("ds_resampler_fir = %d\n", ds_resampler_fir);
+ }
+ 
+ static const char * get_device_id(LPCGUID pGuid)
+diff --git a/dlls/dsound/dsound_private.h b/dlls/dsound/dsound_private.h
+index 28bba6c..abbcca2 100644
+--- a/dlls/dsound/dsound_private.h
++++ b/dlls/dsound/dsound_private.h
+@@ -35,6 +35,7 @@
+ #define DS_MAX_CHANNELS 6
+ 
+ extern int ds_hel_buflen;
++extern BOOL ds_resampler_fir;
+ 
+ /*****************************************************************************
+  * Predeclare the interface implementation structures
+diff --git a/dlls/dsound/mixer.c b/dlls/dsound/mixer.c
+index bf88e94..7998ae6 100644
+--- a/dlls/dsound/mixer.c
++++ b/dlls/dsound/mixer.c
+@@ -313,6 +313,85 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
+     return count;
+ }
+ 
++/* A short polyphase filter for buffers that play slower than the device rate, X3's 44.1 kHz
++ * buffers into a 48 kHz device for one: 16 taps of a Kaiser-windowed sinc instead of the
++ * 66 or so the FIR above takes per output sample, with linear interpolation between 256 phases.
++ * The FIR stays for buffers faster than the device rate, where it has to cut more. */
++#define SINC_TAPS   16
++#define SINC_PHASES 256
++static float sinc_table[SINC_TAPS * SINC_PHASES + 1];
++
++static double bessel_i0(double x)
++{
++    double sum = 1.0, term = 1.0;
++    int k;
++
++    for (k = 1; k < 32; k++) {
++        term *= (x / (2 * k)) * (x / (2 * k));
++        sum += term;
++    }
++    return sum;
++}
++
++static BOOL WINAPI init_sinc_table(INIT_ONCE *once, void *param, void **context)
++{
++    /* cutoff at 0.45 of the input rate; beta 7 puts the stop band about 70 dB down */
++    const double cutoff = 0.45, beta = 7.0, half = SINC_TAPS / 2.0, pi = 3.14159265358979323846;
++    double sums[SINC_PHASES] = {0};
++    int j;
++
++    for (j = 0; j <= SINC_TAPS * SINC_PHASES; j++) {
++        double x = (double)j / SINC_PHASES - half, r = x / half, v = 2 * cutoff;
++        if (x != 0.0) v = sin(2 * pi * cutoff * x) / (pi * x);
++        v *= r * r < 1.0 ? bessel_i0(beta * sqrt(1.0 - r * r)) / bessel_i0(beta) : 0.0;
++        sinc_table[j] = v;
++        if (j < SINC_TAPS * SINC_PHASES) sums[j % SINC_PHASES] += v;
++    }
++    /* unity gain at every phase */
++    for (j = 0; j <= SINC_TAPS * SINC_PHASES; j++)
++        sinc_table[j] /= sums[j % SINC_PHASES];
++    return TRUE;
++}
++
++static void cp_fields_sinc(IDirectSoundBufferImpl *dsb, UINT count, LONG64 freqAcc_start,
++        const float *intermediate, UINT required_input, UINT ostride)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    DWORD num = dsb->freqAdjustNum, den = dsb->freqAdjustDen;
++    UINT ipos = freqAcc_start / den;
++    DWORD rem = freqAcc_start % den;
++    float scale = (float)SINC_PHASES / den, coeff[SINC_TAPS];
++    UINT i, channel;
++    int k;
++
++    InitOnceExecuteOnce(&once, init_sinc_table, NULL, NULL);
++
++    for (i = 0; i < count; ++i) {
++        float phase = rem * scale;
++        UINT p = (UINT)phase;
++        float mu = phase - p;
++
++        if (p >= SINC_PHASES) { p = SINC_PHASES - 1; mu = 1.0f; }
++        /* tap k is input sample ipos + k, SINC_TAPS - 1 - k + phase table steps from the start */
++        for (k = 0; k < SINC_TAPS; k++) {
++            const float *t = &sinc_table[(SINC_TAPS - 1 - k) * SINC_PHASES + p];
++            coeff[k] = t[0] + (t[1] - t[0]) * mu;
++        }
++        for (channel = 0; channel < dsb->mix_channels; channel++) {
++            const float *x = &intermediate[channel * required_input + ipos];
++            float sum = 0.0f;
++            for (k = 0; k < SINC_TAPS; k++)
++                sum += coeff[k] * x[k];
++            dsb->put(dsb, i * ostride, channel, sum);
++        }
++        rem += num;
++        while (rem >= den) {
++            rem -= den;
++            ipos++;
++        }
++    }
++}
++
+ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *freqAccNum)
+ {
+     UINT i, channel;
+@@ -326,7 +405,8 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
+     UINT channels = dsb->mix_channels;
+     UINT max_ipos = (freqAcc_start + count * dsb->freqAdjustNum) / dsb->freqAdjustDen;
+ 
+-    UINT fir_cachesize = (fir_len + dsbfirstep - 2) / dsbfirstep;
++    BOOL sinc = !ds_resampler_fir && dsb->freqAdjustNum < dsb->freqAdjustDen;
++    UINT fir_cachesize = sinc ? SINC_TAPS : (fir_len + dsbfirstep - 2) / dsbfirstep;
+     UINT required_input = max_ipos + fir_cachesize;
+     float *intermediate, *fir_copy, *itmp;
+ 
+@@ -369,6 +449,11 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
+                     dsb->buflen, dsb->sec_mixpos + i * istride, channel);
+     }
+ 
++    if (sinc) {
++        cp_fields_sinc(dsb, count, freqAcc_start, intermediate, required_input, ostride);
++        return max_ipos;
++    }
++
+     for(i = 0; i < count; ++i) {
+         UINT int_fir_steps = (freqAcc_start + i * dsb->freqAdjustNum) * dsbfirstep / dsb->freqAdjustDen;
+         float total_fir_steps = (freqAcc_start + i * dsb->freqAdjustNum) * dsbfirstep / (float)dsb->freqAdjustDen;

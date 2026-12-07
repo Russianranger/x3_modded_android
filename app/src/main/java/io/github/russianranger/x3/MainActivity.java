@@ -25,16 +25,17 @@ public final class MainActivity extends Activity {
     private static final int PICK_GAME=1,PICK_RUNTIME=2,EXPORT_LOGS=3;
     private static final int ACCENT=0xff4cc2ff,TEXT=0xffe6edf3,MUTED=0xff8b98a8,BODY=0xffc9d4df,CARD=0xff111a25,BUTTON=0xff1d2b3b;
     static final List<String> HUD_MODES=Arrays.asList("Off","FPS","Full"),OVERLAY_MODES=Arrays.asList("Off","FPS","Detailed"),
-        GPU_MODES=Arrays.asList("Automatic","System memory","Tile memory (GMEM)");
+        GPU_MODES=Arrays.asList("Automatic","System memory","Tile memory (GMEM)"),
+        RESAMPLERS=Arrays.asList("Efficient (16-tap)","Wine (66-tap)");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private AppPaths paths;
     private GameRuntime runtime;
     private SharedPreferences prefs;
     private TextView statusView,runtimeView,gameView,readinessView,summaryView;
-    private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode;
+    private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode,resampler;
     private EditText arguments;
-    private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough;
+    private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints;
     private Button mediaButton,playButton,stopButton,setupShortcut,cancel;private JSONObject mediaManifest;
     private final List<Button> tabButtons=new ArrayList<>();
     private final List<ScrollView> pages=new ArrayList<>();
@@ -86,9 +87,9 @@ public final class MainActivity extends Activity {
         label(launchCard,"Arguments (-skipintro skips the intro movies)");
         arguments=focusRing(new EditText(this));arguments.setSingleLine(true);arguments.setTextColor(TEXT);arguments.setText(prefs.getString("arguments","-skipintro"));launchCard.addView(arguments);
         LinearLayout tips=card(play,"Before you fly");
-        text(tips,"On the Thor, pick High Performance in the quick settings (pull down twice). In Standard mode the core X3 depends on "
-            +"was held at 2.48 of its 3.19 GHz and the GPU near its lowest clock. Back returns here from the game without stopping it; "
-            +"in game, hold Select for the controller help and use the gear (or the controller's menu binding) for the game menu.",BODY,13);
+        text(tips,"The app runs within the clocks your power mode or governor settings (ClusterTune and the like) allow and never raises them. "
+            +"Back returns here from the game without stopping it; in game, hold Select for the controller help and use the gear "
+            +"(or the controller's menu binding) for the game menu.",BODY,13);
 
         // --- Options ---
         LinearLayout display=card(options,"Display");
@@ -107,15 +108,24 @@ public final class MainActivity extends Activity {
         LinearLayout graphics=card(options,"Graphics");
         label(graphics,"Renderer");renderer=spinner(graphics,Arrays.asList("Turnip + DXVK (Adreno GPU)","Software (WineD3D, slow)"));
         label(graphics,"Turnip driver");turnip=spinner(graphics,Arrays.asList("26.0.0","24.3.4"));
-        label(graphics,"DXVK (2.5.3 is the default; 3.1.1 crashed X3 on the Thor and now logs where)");
-        dxvk=spinner(graphics,Arrays.asList("2.5.3","3.1.1"));
+        label(graphics,"DXVK. 2.5.3 is the default and keeps its pipeline cache between runs. 2.7.1 (experiment) has newer "
+            +"D3D9 code but no such cache, so expect more stutter the first minutes. 3.1.1 crashed X3 on the Thor and logs where");
+        dxvk=spinner(graphics,Arrays.asList("2.5.3","2.7.1","3.1.1"));
         label(graphics,"GPU rendering mode (Turnip). Automatic picks per render pass; the other two force one way, for comparing frame rates");
         gpuMode=spinner(graphics,GPU_MODES);
         LinearLayout cpuCard=card(options,"CPU emulation");
         label(cpuCard,"fast is the default. fastest drops x86 memory ordering (back to fast if X3 hangs); balanced and accurate are slower and safer");
         cpu=spinner(cpuCard,Arrays.asList("fast","fastest","balanced","accurate"));
+        LinearLayout power=card(options,"Power and clocks");
+        text(power,"CPU and GPU limits stay as your power mode or governor settings (ClusterTune and the like) set them. "
+            +"The performance overlay shows the clocks and their ceiling live.",MUTED,12);
+        performanceHints=check(power,"Android performance hints for X3's main thread. Off by default: Android may then clock the "
+            +"thread up sooner, within your limits, for more power and heat",prefs.getBoolean("performance_hints",false));
         LinearLayout controls=card(options,"Sound and controls");
         audio=check(controls,"Sound",prefs.getBoolean("audio",true));
+        label(controls,"Sound resampling (X3's 44.1 kHz sounds to the 48 kHz output). Efficient: a 16-tap filter, about a third of the "
+            +"mixer's CPU time; Wine: Wine's own 66-tap filter");
+        resampler=spinner(controls,RESAMPLERS);
         passthrough=check(controls,"Let X3 also read the gamepad itself (XInput). Off: only the app's layered controls reach the game",
             prefs.getBoolean("controller_passthrough",false));
         LinearLayout controlsRow=row(controls);
@@ -161,12 +171,13 @@ public final class MainActivity extends Activity {
         select(turnip,prefs.getString("turnip_driver","26.0.0"));select(dxvk,prefs.getString("dxvk_version_v2","2.5.3"));
         select(fps,prefs.getString("display_fps","60"));select(presentation,prefs.getString("presentation","Native surface"));select(cpu,prefs.getString("cpu_profile_v3","fast"));
         select(perfOverlay,prefs.getString("perf_overlay","FPS"));select(dxvkHud,prefs.getString("dxvk_hud_mode","Off"));select(gpuMode,prefs.getString("gpu_mode","Automatic"));
+        select(resampler,prefs.getString("audio_resampler","Efficient (16-tap)"));
         AdapterView.OnItemSelectedListener changed=new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int position,long id){saveOptions();refresh();}
             public void onNothingSelected(AdapterView<?> parent){}
         };
-        for(Spinner s:new Spinner[]{resolution,renderer,turnip,dxvk,fps,presentation,cpu,perfOverlay,dxvkHud,gpuMode})s.setOnItemSelectedListener(changed);
-        for(CheckBox c:new CheckBox[]{audio,secondScreen,passthrough})c.setOnCheckedChangeListener((b,on)->{saveOptions();refresh();});
+        for(Spinner s:new Spinner[]{resolution,renderer,turnip,dxvk,fps,presentation,cpu,perfOverlay,dxvkHud,gpuMode,resampler})s.setOnItemSelectedListener(changed);
+        for(CheckBox c:new CheckBox[]{audio,secondScreen,passthrough,performanceHints})c.setOnCheckedChangeListener((b,on)->{saveOptions();refresh();});
 
         setContentView(root);
         controller=new ControllerManager(this,paths.controllerProfile(),event->{});
@@ -235,6 +246,7 @@ public final class MainActivity extends Activity {
     }
 
     static String hudValue(String mode){return mode==null?"off":mode.toLowerCase(Locale.ROOT);}
+    static String resamplerValue(String label){return label.startsWith("Wine")?"fir":"sinc";}
     static String gpuModeValue(String label){return label.startsWith("System")?"sysmem":label.startsWith("Tile")?"gmem":"auto";}
 
     private void launch() {
@@ -250,6 +262,7 @@ public final class MainActivity extends Activity {
                 .put("cpu_profile",String.valueOf(cpu.getSelectedItem())).put("audio",audio.isChecked())
                 .put("dxvk_hud",hudValue(String.valueOf(dxvkHud.getSelectedItem())))
                 .put("turnip_rendering",gpuModeValue(String.valueOf(gpuMode.getSelectedItem())))
+                .put("audio_resampler",resamplerValue(String.valueOf(resampler.getSelectedItem())))
                 .put("diagnostic_logging",diagnostics.isChecked()).put("sound_diagnostics",soundDiagnostics.isChecked())
                 .put("controller_passthrough",passthrough.isChecked());
         }catch(org.json.JSONException e){return;}
@@ -270,7 +283,8 @@ public final class MainActivity extends Activity {
             .putString("perf_overlay",String.valueOf(perfOverlay.getSelectedItem())).putString("dxvk_hud_mode",String.valueOf(dxvkHud.getSelectedItem()))
             .putString("gpu_mode",String.valueOf(gpuMode.getSelectedItem())).putBoolean("second_screen",secondScreen.isChecked())
             .putBoolean("diagnostic_logging",diagnostics.isChecked()).putBoolean("sound_diagnostics",soundDiagnostics.isChecked())
-            .putBoolean("controller_passthrough",passthrough.isChecked()).apply();
+            .putBoolean("controller_passthrough",passthrough.isChecked()).putBoolean("performance_hints",performanceHints.isChecked())
+            .putString("audio_resampler",String.valueOf(resampler.getSelectedItem())).apply();
     }
 
     private JSONObject importRecord() {

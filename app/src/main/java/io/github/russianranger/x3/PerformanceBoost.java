@@ -12,6 +12,10 @@ import android.os.PerformanceHintManager;
  * actually took; a frame over budget asks for a higher clock. Android accepts threads of other
  * processes with the app's user id; if it refuses, or the device has no hint service, the state
  * says why and nothing else changes.
+ *
+ * Opt-in since 0.1.16 (Options > Power and clocks): it never lifts a ceiling the player set (a
+ * power mode or a governor tool such as ClusterTune), but within it a hint makes Android clock
+ * the thread up sooner and longer, which costs power and heat on a device kept deliberately cool.
  */
 final class PerformanceBoost {
     private PerformanceHintManager.Session session;
@@ -34,7 +38,7 @@ final class PerformanceBoost {
         catch(RuntimeException e){state="report refused: "+e.getClass().getSimpleName();close();}
     }
 
-    void close(){if(session!=null){try{session.close();}catch(RuntimeException ignored){}session=null;}}
+    void close(){if(session!=null){try{session.close();}catch(RuntimeException ignored){}session=null;}tid=0;}
 
     static boolean available(){return Build.VERSION.SDK_INT>=31;}
 }
