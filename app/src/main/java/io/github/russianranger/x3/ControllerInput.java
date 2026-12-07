@@ -20,7 +20,7 @@ final class ControllerInput {
         "DpadUp","DpadDown","DpadLeft","DpadRight","LeftUp","LeftDown","LeftLeft","LeftRight",
         "RightUp","RightDown","RightLeft","RightRight"));
     /** Actions handled by the app, never sent to the game as keys. Delivered once, on press. */
-    static final Set<String> APP_ACTIONS=Collections.unmodifiableSet(new HashSet<>(Arrays.asList("ClientMenu","HelpOverlayToggle","TextInput")));
+    static final Set<String> APP_ACTIONS=Collections.unmodifiableSet(new HashSet<>(Arrays.asList("ClientMenu","HelpOverlayToggle","TextInput","PerfOverlayToggle","SecondScreenToggle")));
     static final List<String> EXTENDED_KEYS;
     static final List<String> ACTIONS;
     static {

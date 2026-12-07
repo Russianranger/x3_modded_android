@@ -43,7 +43,11 @@ PRoot rootfs (TRASC client runtime)
 
 1. Install the APK from the
    [preview release](https://github.com/Russianranger/x3_modded_android/releases/tag/preview).
-2. On the **Runtime** card, tap **Download runtime (338 MB)**. Or use **Install from file…** if you
+   The launcher has three pages (0.1.15): **Play**, **Options** and **Setup**. With the Thor's
+   controls: the D-pad moves between controls (a blue ring marks the focused one), A selects,
+   B returns to Play (or leaves the app from there), L1/R1 switch pages, and Start plays or
+   resumes the game. Touch works too.
+2. On the **Setup** page, **Runtime** card, tap **Download runtime (338 MB)**. Or use **Install from file…** if you
    already have `client-runtime-arm64.tar.gz`. The runtime is the same one TRASC uses, checked
    against the same SHA-256.
 3. On the **Game files** card, tap **Import X3 folder…** and pick the folder that holds `X3AP.exe`.
@@ -62,13 +66,36 @@ PRoot rootfs (TRASC client runtime)
      folder even next to the NoSteam exe, so the folder alone doesn't tell. The card also shows
      whether the exe is Large Address Aware.
 4. Launch the game:
-   - Pick `X3AP.exe` and a resolution, then tap **Launch**.
+   - On **Play**, check the readiness line, then tap **Play X3** (or press Start). **Program**
+     below it picks `X3AP.exe` or another program from the game folder; everything else is on
+     **Options**, and a line under the button sums up the current choices.
    - The defaults are Turnip 26.0.0, DXVK 2.5.3, the native surface display path, the **fast**
-     CPU profile, `-skipintro` and a 1280×720 Wine desktop (since 0.1.14; a choice you saved
-     before is kept).
-   - Set the Thor to **High Performance** (pull the quick settings down twice). In Standard mode
-     the fastest core was held at 2477 of its 3187 MHz, and X3 is limited by that one core. The
-     status line says so when the core runs capped.
+     CPU profile, `-skipintro`, a 1280×720 Wine desktop, the performance overlay showing FPS
+     and DXVK's own HUD off (a choice you saved before is kept).
+   - **Performance overlay** (Options, 0.1.15): top left in game. **FPS** shows frames
+     reaching the screen; **Detailed** adds the game's own frame rate, the fastest core's clock
+     against its current limit and top clock, how busy X3's main thread is, the GPU's load,
+     clock and limit, and the driver and DXVK version. Switch it in game from the game menu
+     (gear), or bind **Performance overlay** to a controller button in Controller mappings.
+     DXVK's own HUD is still on Options (off, FPS or full), but it is fixed for the session.
+   - **Second screen panel** (Options, 0.1.15, groundwork): on the Thor's lower screen, pages of
+     X3 hotkeys (Flight, Info, Fleet, Views, Menus, Map), held while touched, a **Touchpad**
+     page that drives X3's mouse (drag, tap to click, two fingers for the right button), and
+     the overlay's numbers. The pages come from `controls/second-screen.json` and the keymap,
+     so a key changed there changes here. The panel never takes the gamepad from the game. The
+     Map page holds the map keys until a map view exists. Switch it in game from the game menu
+     or a controller binding. Exported logs list the displays Android reports.
+   - **GPU rendering mode** (Options, Turnip only): Automatic, or Turnip forced to system
+     memory or to tile memory (`TU_DEBUG=sysmem` / `gmem`), to compare frame rates when the GPU
+     is the limit.
+   - **Performance hints** (automatic, 0.1.15): the game screen opens an Android performance
+     hint session for X3's main thread, with one frame as its budget, and reports the frame
+     time each second, so Android clocks the thread up when frames run long. The game menu
+     shows whether Android accepted it.
+   - Set the Thor to **High Performance** (pull the quick settings down twice). In two runs the
+     fastest core was held at 2477 of its 3187 MHz, the GPU stayed near its lowest clock, and
+     Android took the fastest core away half the time. The game menu's status says when the core
+     runs capped, and the detailed overlay shows the clocks live.
    - The first launch creates the Wine prefix, so it takes longer than later ones.
    - **CPU emulation** sets Box64's code translator for X3AP.exe only:
      - **fast** (default since 0.1.11): bigger translated blocks that also cover Windows code,
@@ -211,6 +238,14 @@ filters (`winegstreamer.dll`). `patches/wine/` holds fixes for both, found on th
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0010, winegstreamer:** 0.1.14's logs showed the time codes right but GStreamer's MPEG-PS
+  demuxer landing far from where it was sent: 2.8 s past the start of a preroll (the face came
+  1.4 s late), and 12.6 s before another, which 0009 took for bad time codes, falling back to
+  straight seeks for the session. The first GOP after a seek now says how far off the landing
+  is. Unless it lies between 2.5 s and 0.15 s before the target, the splitter drops that buffer
+  and seeks again by the difference, aiming a second early, up to three times. The corrective
+  seek runs on the stream thread with the buffer released and changes nothing downstream.
+  Time codes are judged by continuity alone now, and the first GOP after every seek is logged.
 - **0009, winegstreamer:** X3's face movie has no time stamps in its video packets, so on the
   Thor every face frame came out of GStreamer untimed (0.1.13's logs). 0007's early seek then
   backfired: the decoder could not tell the 1.5 s before the target from the target, and showed
@@ -248,8 +283,11 @@ the runtime's exact Wine build (Kron4ek 10.0 WoW64) with GStreamer, stock DLLs a
   - the same movie with the time stamps taken out of its video packets
     (`tests/media/strip_pes_timestamps.py`), as X3's is. 0.1.13's DLLs showed another clip in
     110 of 120 frames, stock Wine in 39; with 0009, none.
+  - the same, with its pack clocks bent up to 1.5 s from the pictures (`tests/media/skew_scr.py`),
+    so the demuxer's seeks land off as they do in X3's movie: 0.1.14's DLLs showed another clip
+    in 50 of 120 frames; with 0010, none.
 
-  All six must pass with the patched DLLs.
+  All seven must pass with the patched DLLs.
 
 The app binds both DLLs over the runtime's copies, and the runner checks their hashes
 (`wine_patches` in `x3-state.json`).
@@ -778,3 +816,40 @@ before: 146 s, median 32).
   (`BOX64_SHOWSEGV`, `BOX64_SHOWBT`), and a winevulkan assert stops the launch with a message.
 - The main thread falls back to the big cores (`big_cpus`, `main_thread_big_core_fallbacks`).
 - `performance_hint` on the status line when the prime core is held below 92% of its top clock.
+
+### 6 December 2026, AYN Thor, build 0.1.14 (DXVK 2.5.3, fastest CPU profile)
+
+**What happened:**
+
+- **Comms faces improved but still went wrong at times.** The time codes worked: the first
+  seek's frames were timed exactly. But GStreamer's demuxer landed 2.8 s past the preroll start,
+  so the face appeared 1.4 s late, and on the next seek 12.6 s early. 0009 took that for bad
+  time codes and fell back to straight seeks for the rest of the session.
+- **Clocks:** CPU 7 was held at 2477 of 3187 MHz again and averaged about 2270 MHz. The GPU
+  was 78 % busy while below 60 fps, at 400-550 MHz (it can reach 680). X3's main thread ran
+  only half the time on CPU 7: Android took the core away for the rest, and the main thread
+  then ran on CPUs 3-6. The frame rate was below 60 for 85 % of the samples, with a median of
+  31 fps over 20 minutes of play, so both the CPU and the GPU were near their limits at the
+  clocks they were given.
+- **Other threads:** DirectSound's mixer used 13 % of a core on average, the X server 7 %, the
+  frame bridge 7 %, wineserver 5 %, DXVK's threads 13 % together, and `conhost.exe` 2.8 %:
+  a console for `x3pin.exe` that nobody reads.
+- The DXVK 3.1.1 log in this bundle is 0.1.13's crash, carried along by log rotation: 3.1.1
+  was not tried again.
+
+**Changes in 0.1.15:**
+
+- Launcher: Play / Options / Setup pages, gamepad navigation with a visible focus ring, L1/R1
+  page switching, Start to play.
+- Performance overlay at top left (off / FPS / detailed), switchable in game; DXVK's own HUD
+  now off by default and offered as off / FPS / full.
+- Second-screen companion panel (groundwork): hotkey pages, touchpad, live stats.
+  `SecondScreen` uses a Presentation where the display allows one, otherwise an activity on
+  that display, and never takes key focus.
+- Patch 0010 (corrective seeks for the face movie) and the skewed-clock test.
+- Performance: an Android performance hint session for X3's main thread; the app is marked as a
+  game; `x3pin.exe` is built as a GUI program, so no `conhost.exe` runs beside X3; an option to
+  force Turnip's rendering mode; `clock_now` (this second's clocks, GPU limit and main-thread
+  load) in the state for the overlay.
+- Exported logs carry the device's performance-related settings, Android's thermal status and
+  the displays it reports.

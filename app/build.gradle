@@ -8,8 +8,8 @@ android {
         applicationId 'io.github.russianranger.x3'
         minSdk 26
         targetSdk 35
-        versionCode 15
-        versionName '0.1.14-preview'
+        versionCode 16
+        versionName '0.1.15-preview'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
@@ -43,6 +43,7 @@ tasks.register('prepareX3Assets', Copy) {
     into 'build-generated/assets'
     from('../runner') { include '*.py'; into 'runner' }
     from('../controls/generated') { include 'x3app-controller.json', 'overlay-data.json'; into 'controls' }
+    from('../controls') { include 'x3ap-keymap.json', 'second-screen.json'; into 'controls' }
 }
 tasks.register('checkPayload') {
     doLast {

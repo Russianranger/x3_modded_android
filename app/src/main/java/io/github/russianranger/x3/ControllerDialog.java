@@ -63,6 +63,7 @@ final class ControllerDialog {
         switch(action){
             case "LayerNext":return "Next layer";case "LayerPrevious":return "Previous layer";
             case "HelpOverlayToggle":return "Pin / unpin help overlay";case "TextInput":return "Android keyboard";case "ClientMenu":return "App menu";
+            case "PerfOverlayToggle":return "Performance overlay (off / FPS / detailed)";case "SecondScreenToggle":return "Second screen panel on / off";
             default:break;
         }
         return action.replace("ShiftLeft+","Shift + ").replace("ControlLeft+","Ctrl + ").replace("AltLeft+","Alt + ").replace("Digit","Number ").replace("Key","Key ").replace("Numpad","Numpad ");

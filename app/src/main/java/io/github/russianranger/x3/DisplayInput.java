@@ -43,6 +43,18 @@ final class DisplayInput {
         if(sym>='a'&&sym<='z'&&keyCounts.containsKey(0xffe1))sym-=32;
         key("pad:"+action,sym,down);
     }
+    /** A key combination such as ShiftLeft+KeyD (keymap tokens): pressed in order, released in reverse. */
+    void combo(String source,String combo,boolean down) {
+        String[] parts=combo.split("\\+");
+        for(int i=0;i<parts.length;i++){
+            String part=parts[down?i:parts.length-1-i];
+            if(part.startsWith("Mouse")){mouse(source+":"+part,part.equals("MouseLeft")?1:part.equals("MouseRight")?4:2,down);continue;}
+            if(part.equals("WheelUp")||part.equals("WheelDown")){if(down)wheel(part.equals("WheelUp")?1:-1);continue;}
+            int sym=symbol(part);
+            if(sym>='a'&&sym<='z'&&keyCounts.containsKey(0xffe1))sym-=32;
+            key(source+":"+part,sym,down);
+        }
+    }
     void key(String source,int symbol,boolean down) {
         if(down) {
             if(symbol==0||keys.containsKey(source))return;

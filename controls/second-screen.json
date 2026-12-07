@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "title": "Second screen companion panel (AYN Thor): pages of X3 hotkeys",
+  "notes": [
+    "Each page lists action IDs from x3ap-keymap.json; the panel shows their short labels and sends their keys, so a key changed there changes here too.",
+    "kind 'touchpad' is a mouse touchpad for X3's menus; kind 'map' is the place for the planned map view and holds the map keys meanwhile."
+  ],
+  "pages": [
+    {"name": "Flight", "actions": ["nav.autopilot", "nav.dock", "nav.seta", "nav.jumpdrive", "flight.boost", "flight.stop",
+                                    "target.track", "target.nearest_enemy", "target.next", "target.prev", "weapons.missile_launch", "weapons.missile_cycle"]},
+    {"name": "Info", "actions": ["info.identify", "info.property", "info.player", "info.ship_menu", "cargo.freight", "cmd.comms",
+                                  "cmd.console", "info.best_buy", "info.best_sell", "cargo.door"]},
+    {"name": "Fleet", "actions": ["wing.attack", "wing.protect", "drones.attack", "drones.protect", "target.next_own", "target.prev_own",
+                                   "weapons.group_1", "weapons.group_2", "weapons.group_3", "weapons.group_4"]},
+    {"name": "Views", "actions": ["view.cockpit", "view.external", "view.target", "view.monitor", "view.monitors_toggle", "view.hud_toggle",
+                                   "view.zoom_in", "view.zoom_out", "game.screenshot"]},
+    {"name": "Menus", "actions": ["ui.back", "ui.quick_menu", "ui.main_menu", "ui.close_all", "game.pause", "game.save", "game.load",
+                                   "game.options", "ui.fill_selection", "ui.empty_selection"]},
+    {"name": "Map", "kind": "map", "actions": ["map.sector", "map.universe", "map.zoom_in", "map.zoom_out", "map.axis", "ui.back"]},
+    {"name": "Touchpad", "kind": "touchpad"}
+  ]
+}

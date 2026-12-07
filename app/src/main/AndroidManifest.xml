@@ -6,7 +6,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <application android:name=".X3Application" android:label="X3 Modded" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar"
-        android:allowBackup="false" android:extractNativeLibs="true" android:supportsRtl="true">
+        android:allowBackup="false" android:extractNativeLibs="true" android:supportsRtl="true"
+        android:appCategory="game" android:isGame="true">
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation">
             <intent-filter>
@@ -16,6 +17,10 @@
         </activity>
         <activity android:name=".GameActivity" android:exported="false" android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
+        <!-- Second-screen companion panel, for displays that do not take a Presentation (SecondScreen). -->
+        <activity android:name=".SecondScreen$CompanionActivity" android:exported="false" android:taskAffinity="io.github.russianranger.x3.companion"
+            android:excludeFromRecents="true" android:resizeableActivity="true" android:noHistory="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|density" />
         <service android:name=".SessionService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started game session, game file import and runtime download" />

@@ -1,0 +1,151 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] winegstreamer: Seek MPEG-1 video again when its time codes show the demuxer landed elsewhere.
+
+0.1.14's logs (patch 0009 in use) showed X3's face movie timed correctly by its GOP time codes,
+but GStreamer's MPEG-PS demuxer, which seeks by system clock reference, landing far from where
+it was sent: 2.8 s after the start of a 1.5 s preroll (the face then appeared 1.4 s late, on a
+frame it was due to show), and 12.6 s before another. 0009 took the second for bad time codes,
+stopped trusting them and fell back to straight seeks for the rest of the session.
+
+The time codes are right; the landing is wrong, and the first GOP after a seek says by how much.
+When it lies after 0.15 s before the target, or more than 2.5 s before it, drop that buffer and
+seek again by the difference, aiming a second early, up to three times per seek. The corrective
+seek runs on the stream thread once the buffer is released, under the pin's flushing lock, and
+leaves the downstream segment alone: nothing from the wrong place was delivered. Only seeks that
+0007 started early (video-only MPEG-1) do this.
+
+Time codes are now judged by continuity alone (each GOP's must follow from the pictures before
+it) plus a ten-minute sanity bound, not by where a seek landed. The first GOP after every seek
+is logged, time codes in use or not.
+---
+diff --git a/dlls/winegstreamer/quartz_parser.c b/dlls/winegstreamer/quartz_parser.c
+index ba6f994..fa4e2d3 100644
+--- a/dlls/winegstreamer/quartz_parser.c
++++ b/dlls/winegstreamer/quartz_parser.c
+@@ -116,6 +116,10 @@ struct parser_source
+     int timecode_trust;             /* 1 once a time code matched a seek, -1 once one did not */
+     LONGLONG gop_frame;             /* frame number of the current GOP's first picture */
+     unsigned int gop_pictures;      /* pictures since the current GOP's header */
++    bool seek_prerolled;            /* parser_seek_start() sought this pin's video early */
++    unsigned int reseeks;           /* corrective seeks since the application's seek */
++    bool reseek_pending;            /* the stream thread is to seek again, to reseek_to */
++    LONGLONG reseek_to;
+     LONGLONG first_frame;           /* frame number of the movie's first GOP, or -1 */
+ };
+ 
+@@ -1256,13 +1260,37 @@ static bool mpeg1_frame_time(struct parser_source *pin, const BYTE *data, uint32
+ 
+         if (!pin->timecode_checked)
+         {
+-            /* Where the seek went, give or take the demuxer's landing error and a GOP. */
++            LONGLONG target = pin->seek.llCurrent;
++
+             pin->timecode_checked = true;
+-            pin->gop_valid = start >= pin->seek_start - 20000000 && start <= pin->seek.llCurrent + 20000000;
+-            if (pin->use_timecodes)
+-                TRACE_(x3media)("parser %p pin %p: first GOP at %s, for a seek to %s from %s: %s.\n",
+-                        filter, pin, debugstr_time(start), debugstr_time(pin->seek.llCurrent),
+-                        debugstr_time(pin->seek_start), pin->gop_valid ? "timing frames from it" : "leaving frames untimed");
++            if (target > 0)
++                TRACE_(x3media)("parser %p pin %p: first GOP at %s, for a seek to %s from %s%s.\n",
++                        filter, pin, debugstr_time(start), debugstr_time(target), debugstr_time(pin->seek_start),
++                        pin->use_timecodes ? "" : " (time codes not in use)");
++            if (start > target + 6000000000 || start < target - 6000000000)
++            {
++                /* Ten minutes off: not this movie's clock. */
++                pin->gop_valid = false;
++                if (pin->use_timecodes)
++                    pin->timecode_trust = -1;
++            }
++            else if (pin->use_timecodes && pin->seek_prerolled && pin->reseeks < 3
++                    && (start > target - 1500000 || start < target - 25000000))
++            {
++                /* GStreamer's demuxer seeks by system clock reference, which in X3's face movie
++                 * strays seconds from the picture clock (0.1.14: 2.8 s late, 12.6 s early). The
++                 * time code says how far: seek again by the difference, aiming a second early.
++                 * Landing just before the target is not enough: an open GOP's leading pictures
++                 * cannot be decoded after a seek, so the first one shown would come after it. */
++                pin->reseek_to = max(pin->seek_start + (target - 10000000 - start), 0);
++                pin->reseek_pending = true;
++                ++pin->reseeks;
++                TRACE_(x3media)("parser %p pin %p: landed %s from the target; seeking again from %s.\n",
++                        filter, pin, debugstr_time(start - target), debugstr_time(pin->reseek_to));
++                return false;
++            }
++            else
++                pin->gop_valid = true;
+         }
+         else if (pin->gop_valid && llabs_frames(frame - (pin->gop_frame + pin->gop_pictures)) > 1)
+         {
+@@ -1273,9 +1301,7 @@ static bool mpeg1_frame_time(struct parser_source *pin, const BYTE *data, uint32
+             pin->gop_valid = false;
+             pin->timecode_trust = -1;
+         }
+-        if (pin->use_timecodes && !pin->gop_valid)
+-            pin->timecode_trust = -1;
+-        else if (pin->use_timecodes && !pin->timecode_trust)
++        if (pin->use_timecodes && pin->gop_valid && !pin->timecode_trust)
+             pin->timecode_trust = 1;
+         pin->gop_frame = frame;
+         pin->gop_pictures = 0;
+@@ -1330,6 +1356,11 @@ static HRESULT send_sample(struct parser_source *pin, IMediaSample *sample,
+         IMediaSample_SetTime(sample, &start_reftime, &end_reftime);
+         IMediaSample_SetMediaTime(sample, &start_reftime, &end_reftime);
+     }
++    else if (pin->reseek_pending)
++    {
++        /* The stream thread seeks again once this buffer is released; nothing goes downstream. */
++        return S_OK;
++    }
+     else if (buffer->has_pts || (pin->interpolate_timestamps && pin->prev_end_pts != 0))
+     {
+         UINT64 start_pts = (buffer->has_pts ? buffer->pts : pin->prev_end_pts);
+@@ -1461,6 +1492,22 @@ static void send_buffer(struct parser_source *pin, const struct wg_parser_buffer
+     wg_parser_stream_release_buffer(pin->wg_stream);
+ }
+ 
++/* A corrective seek for MPEG-1 video (see mpeg1_frame_time()), from the stream thread, with the
++ * buffer released and the pin's flushing lock held. The downstream segment stays as it is:
++ * nothing from the wrong place was delivered. */
++static void parser_reseek(struct parser *filter, struct parser_source *pin)
++{
++    unsigned int i;
++
++    pin->reseek_pending = false;
++    for (i = 0; i < filter->source_count; ++i)
++        filter->sources[i]->seek_start = pin->reseek_to;
++    pin->timecode_checked = pin->gop_valid = false;
++    pin->gop_pictures = 0;
++    wg_parser_stream_seek(pin->wg_stream, pin->seek.dRate, pin->reseek_to, pin->seek.llStop,
++            AM_SEEKING_AbsolutePositioning, AM_SEEKING_NoPositioning);
++}
++
+ static DWORD CALLBACK stream_thread(void *arg)
+ {
+     struct parser_source *pin = arg;
+@@ -1497,6 +1544,8 @@ static DWORD CALLBACK stream_thread(void *arg)
+         if (wg_parser_stream_get_buffer(filter->wg_parser, pin->wg_stream, &buffer))
+         {
+             send_buffer(pin, &buffer);
++            if (pin->reseek_pending)
++                parser_reseek(filter, pin);
+         }
+         else
+         {
+@@ -1655,7 +1704,13 @@ static LONGLONG parser_seek_start(struct parser *filter, struct parser_source *p
+ 
+     /* One GStreamer seek moves every stream. */
+     for (i = 0; i < filter->source_count; ++i)
++    {
+         filter->sources[i]->seek_start = start;
++        filter->sources[i]->seek_prerolled = false;
++        filter->sources[i]->reseeks = 0;
++        filter->sources[i]->reseek_pending = false;
++    }
++    pin->seek_prerolled = start < target;
+     return start;
+ }
+ 
+-- 
+2.43.0
+

@@ -227,6 +227,18 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertIn("vkCreateGraphicsPipelines (DXVK 3.1.1)", message)
         self.assertIn("DXVK 2.5.3", message)
 
+    def test_hud_and_gpu_rendering_options_are_checked(self):
+        request = dict(mode="game", program="X3AP.exe", resolution="1280x720")
+        for key, bad in (("dxvk_hud", "loud"), ("turnip_rendering", "fast")):
+            with self.assertRaisesRegex(ValueError, key):
+                x3_runner.validate_request(dict(request, **{key: bad}))
+        self.assertEqual(x3_runner.DXVK_HUD_MODES["off"], "0")
+        self.assertEqual(x3_runner.DXVK_HUD_MODES["fps"], "fps")
+        self.assertIn("gpuload", x3_runner.DXVK_HUD_MODES["full"])
+        self.assertEqual(x3_runner.DXVK_HUD_MODES[True], "devinfo,fps,compiler")   # launchers before 0.1.15
+        self.assertEqual(x3_runner.TURNIP_RENDERING["sysmem"], "sysmem")
+        self.assertEqual(x3_runner.TURNIP_RENDERING["auto"], "")
+
     def test_box64_reports_faults_while_dxvk_3_is_tried(self):
         rc = x3_runner.box64_rc("X3AP.exe", "fast", {"BOX64_SHOWSEGV": "1", "BOX64_SHOWBT": "1"})
         section = rc.split("[X3AP.exe]\n", 1)[1]
@@ -597,6 +609,9 @@ class MainThreadProfileTests(unittest.TestCase):
             self.assertEqual(report["below_cap"]["cpu_mhz"], {"mean": 2880, "min": 2400, "max": 3360})
             self.assertEqual(report["below_cap"]["gpu_busy_percent"], {"mean": 37, "min": 37, "max": 37})
             self.assertEqual(report["below_cap"]["gpu_mhz"], {"mean": 680, "min": 680, "max": 680})
+            (kgsl / "devfreq" / "max_freq").write_text("550000000\n")
+            clocks.sample("at_cap")
+            self.assertEqual(clocks.last, {"cpu_mhz": 2400, "cpu_limit_mhz": 3360, "gpu_busy_percent": 37, "gpu_mhz": 680, "gpu_limit_mhz": 550})
 
     def test_a_capped_prime_core_gives_a_performance_hint(self):
         capped = {"cpu": "cpu7", "cpu_max_mhz": 3187, "gpu_readable": True,

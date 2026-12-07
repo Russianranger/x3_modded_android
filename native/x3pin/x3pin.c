@@ -14,9 +14,10 @@
  *
  * Usage: x3pin.exe PROGRAM [ARGUMENTS...]
  * Diagnostics, prefixed "x3pin:", go to stderr and are appended to the file named by the
- * X3PIN_LOG environment variable if set: started from Wine's desktop, a console program's stderr
- * goes to a console nobody reads, so the app reads the file instead.
- * Build: i686-w64-mingw32-gcc -municode -O2 -s -o x3pin.exe x3pin.c -lpsapi
+ * X3PIN_LOG environment variable if set; the app reads the file. Since 0.1.15 x3pin is a GUI
+ * subsystem program (with the same wmain): a console program made Wine start conhost.exe, which
+ * used 2.8 % of a core for the whole session on the Thor, and nobody read that console anyway.
+ * Build: i686-w64-mingw32-gcc -municode -O2 -s -Wl,--subsystem,windows -o x3pin.exe x3pin.c -lpsapi
  */
 #include <windows.h>
 #include <psapi.h>

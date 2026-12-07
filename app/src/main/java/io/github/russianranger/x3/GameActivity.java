@@ -3,7 +3,8 @@
 // on demand), app actions TextInput and HelpOverlayToggle from the controller. Native Surface is an
 // option (0.1.12): TRASC's first Thor measurement had it slower, its batched transport later
 // delivered 59.7 frames/s against RFB's 40.7; the RFB connection then carries input only, and a
-// failed surface falls back to RFB frames.
+// failed surface falls back to RFB frames. 0.1.15: performance overlay at top left (off / FPS /
+// detailed, switched in game) and the second-screen companion panel (SecondScreen).
 package io.github.russianranger.x3;
 
 import android.app.*;
@@ -26,9 +27,14 @@ public final class GameActivity extends Activity {
     private GameView display;
     private io.github.russianranger.trasc.NativePresentation nativeDisplay;
     private volatile boolean nativeActive;
-    private String displayRate="";
     private HelpOverlayView overlay;
-    private TextView status,layerBanner;
+    private TextView status,layerBanner,perfOverlay;
+    private int perfMode;   // 0 off, 1 FPS, 2 detailed
+    private double surfaceRate=-1;
+    private SecondScreen secondScreen;
+    private final PerformanceBoost boost=new PerformanceBoost();
+    private Button perfButton,screenButton;
+    private android.content.SharedPreferences prefs;
     private final Runnable hideLayer=()->{if(layerBanner!=null)layerBanner.animate().alpha(0f).setDuration(250).start();};
     private FrameLayout menuLayer;
     private LinearLayout menu;
@@ -40,6 +46,15 @@ public final class GameActivity extends Activity {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final Runnable refresh=new Runnable(){@Override public void run(){
         JSONObject launch=runtime.launchState();
+        if(nativeActive&&nativeDisplay!=null)try{
+            JSONObject surface=nativeDisplay.sample(System.nanoTime());
+            if(surface.has("surface_posts_per_second"))surfaceRate=surface.optDouble("surface_posts_per_second");
+        }catch(org.json.JSONException ignored){}
+        updatePerfOverlay(launch);
+        if(launch!=null&&PerformanceBoost.available()&&runtime.alive()){
+            JSONObject present=launch.optJSONObject("wine_present");
+            boost.update(GameActivity.this,launch.optInt("game_main_tid"),present==null?0:present.optDouble("per_second"),displayRate());
+        }
         String phase=launch==null?runtime.status:launch.optString("phase").replace('_',' ');
         if(!runtime.alive())phase="Game stopped · return to the launcher to start again";
         if(launch!=null&&launch.has("error"))phase=launch.optString("error");
@@ -50,11 +65,7 @@ public final class GameActivity extends Activity {
             if(launch.has("dxvk_loaded"))text.append(" · DXVK ").append(launch.optString("dxvk_loaded"));
             text.append(nativeActive?" · native surface":" · RFB");
             if(launch.has("presentation_fallback"))text.append(" (native surface unavailable: ").append(launch.optString("presentation_fallback")).append(")");
-            if(nativeActive&&nativeDisplay!=null)try{
-                JSONObject surface=nativeDisplay.sample(System.nanoTime());
-                if(surface.has("surface_posts_per_second"))displayRate=String.format(java.util.Locale.ROOT," %.0f/s",surface.optDouble("surface_posts_per_second"));
-                text.append(displayRate);
-            }catch(org.json.JSONException ignored){}
+            if(nativeActive&&surfaceRate>=0)text.append(String.format(java.util.Locale.ROOT," %.0f/s",surfaceRate));
             JSONObject present=launch.optJSONObject("wine_present");
             if(present!=null)text.append(String.format(java.util.Locale.ROOT," · Wine %.1f fps",present.optDouble("per_second")));
             org.json.JSONArray pauses=launch.optJSONArray("present_pauses_seconds");
@@ -63,6 +74,8 @@ public final class GameActivity extends Activity {
             if(launch.has("warning"))text.append("\n").append(launch.optString("warning"));
             if(launch.has("performance_hint"))text.append("\n").append(launch.optString("performance_hint"));
         }
+        if(secondScreen!=null)text.append("\nSecond screen: ").append(secondScreen.state);
+        if(PerformanceBoost.available())text.append("\nPerformance hints: ").append(boost.state);
         text.append("\nLayer ").append(controller.layerLabel());
         status.setText(text);
         if(launch!=null&&launch.has("error")&&!failureShown&&hasWindowFocus()&&!isFinishing()) {
@@ -75,6 +88,8 @@ public final class GameActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);runtime=GameRuntime.get(this);
+        prefs=getSharedPreferences("launch",MODE_PRIVATE);
+        perfMode=Math.max(0,MainActivity.OVERLAY_MODES.indexOf(prefs.getString("perf_overlay","FPS")));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout layout=new FrameLayout(this);layout.setBackgroundColor(Color.BLACK);
         display=new GameView();layout.addView(display,new FrameLayout.LayoutParams(-1,-1));
@@ -102,6 +117,8 @@ public final class GameActivity extends Activity {
         addMenuButton("Keyboard (type text)",v->textDialog());
         addMenuButton("Controller mappings",v->controllerDialog());
         addMenuButton("Show / hide controller help",v->{setMenuOpen(false);toggleOverlayPin();});
+        perfButton=addMenuButton("",v->cyclePerfOverlay());
+        screenButton=addMenuButton("",v->toggleSecondScreen());
         addMenuButton("Esc",v->{setMenuOpen(false);display.input.key("menu-esc",0xff1b,true);display.input.key("menu-esc",0xff1b,false);});
         addMenuButton("Capture external mouse",v->{setMenuOpen(false);display.post(()->display.requestPointerCapture());});
         addMenuButton("Stop game",v->new AlertDialog.Builder(this).setTitle("Stop the game?").setMessage("Unsaved progress is lost.")
@@ -121,7 +138,22 @@ public final class GameActivity extends Activity {
         layerBanner.setClickable(false);layerBanner.setFocusable(false);
         FrameLayout.LayoutParams bannerPosition=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);bannerPosition.topMargin=dp(12);
         layout.addView(layerBanner,bannerPosition);
+        perfOverlay=new TextView(this);perfOverlay.setTextColor(0xffe8f6ff);perfOverlay.setTextSize(12);perfOverlay.setTypeface(Typeface.MONOSPACE);
+        perfOverlay.setPadding(dp(8),dp(4),dp(8),dp(4));perfOverlay.setBackground(panel(0x99050a10));perfOverlay.setClickable(false);perfOverlay.setFocusable(false);
+        FrameLayout.LayoutParams perfPosition=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);perfPosition.setMargins(dp(8),dp(8),0,0);
+        layout.addView(perfOverlay,perfPosition);
         setContentView(layout);immersive();
+        secondScreen=new SecondScreen(this,new CompanionPanel.Host(){
+            public void panelKeys(String combo,boolean down){if(display!=null)display.input.combo("panel",combo,down);}
+            public void panelMove(float dx,float dy){if(display!=null)display.input.move(dx,dy);}
+            public void panelMouse(int button,boolean down){if(display!=null)display.input.mouse("panel-mouse-"+button,button,down);}
+            public void panelWheel(int amount){if(display!=null)display.input.wheel(amount);}
+            public String panelStats(){return statsText(runtime.launchState(),true);}
+        },new SecondScreen.KeyForwarder(){
+            public boolean forward(KeyEvent event){return dispatchKeyEvent(event);}
+            public boolean forward(MotionEvent event){return dispatchGenericMotionEvent(event);}
+        });
+        updateMenuLabels();updatePerfOverlay(launched);
         controller=new ControllerManager(this,runtime.paths.controllerProfile(),event->{
             switch(event.optString("type")) {
                 case "button": {
@@ -129,6 +161,8 @@ public final class GameActivity extends Activity {
                     if(action.equals("ClientMenu")){setMenuOpen(true);break;}
                     if(action.equals("HelpOverlayToggle")){toggleOverlayPin();break;}
                     if(action.equals("TextInput")){textDialog();break;}
+                    if(action.equals("PerfOverlayToggle")){cyclePerfOverlay();break;}
+                    if(action.equals("SecondScreenToggle")){toggleSecondScreen();break;}
                     if(display!=null)display.input.action(action,event.optBoolean("down"));break;
                 }
                 case "pointer":if(display!=null)display.input.move((float)event.optDouble("x"),(float)event.optDouble("y"));break;
@@ -150,6 +184,47 @@ public final class GameActivity extends Activity {
         handler.postDelayed(hideLayer,1500);
     }
     private void toggleOverlayPin(){overlayPinned=!overlayPinned;updateOverlay();}
+    private int displayRate(){try{return Integer.parseInt(prefs.getString("display_fps","60"));}catch(RuntimeException e){return 60;}}
+    private void cyclePerfOverlay(){
+        perfMode=(perfMode+1)%3;prefs.edit().putString("perf_overlay",MainActivity.OVERLAY_MODES.get(perfMode)).apply();
+        updateMenuLabels();updatePerfOverlay(runtime.launchState());
+    }
+    private void toggleSecondScreen(){
+        boolean on=!prefs.getBoolean("second_screen",false);prefs.edit().putBoolean("second_screen",on).apply();
+        if(on)secondScreen.show();else secondScreen.hide();
+        if(on&&!secondScreen.showing())Toast.makeText(this,"Second screen: "+secondScreen.state,Toast.LENGTH_LONG).show();
+        updateMenuLabels();
+    }
+    private void updateMenuLabels(){
+        if(perfButton!=null)perfButton.setText("Performance overlay: "+MainActivity.OVERLAY_MODES.get(perfMode));
+        if(screenButton!=null)screenButton.setText("Second screen panel: "+(prefs.getBoolean("second_screen",false)?"on":"off"));
+    }
+    private void updatePerfOverlay(JSONObject launch){
+        if(perfOverlay==null)return;
+        perfOverlay.setVisibility(perfMode==0||menuOpen?View.GONE:View.VISIBLE);
+        if(perfMode>0)perfOverlay.setText(statsText(launch,perfMode==2));
+    }
+    /** The overlay's and the second screen's numbers: frames shown, then clocks and loads. */
+    private String statsText(JSONObject launch,boolean detailed){
+        java.util.Locale root=java.util.Locale.ROOT;
+        JSONObject present=launch==null?null:launch.optJSONObject("wine_present");
+        double wine=present==null?-1:present.optDouble("per_second",-1);
+        double shown=nativeActive&&surfaceRate>=0?surfaceRate:wine;
+        StringBuilder text=new StringBuilder(shown<0?"FPS --":String.format(root,"FPS %.0f",shown));
+        if(!detailed)return text.toString();
+        if(wine>=0)text.append(String.format(root," · game %.1f",wine));
+        JSONObject now=launch==null?null:launch.optJSONObject("clock_now");
+        if(now!=null){
+            if(now.has("cpu_mhz"))text.append(String.format(root,"\nCPU %d / %d MHz",now.optInt("cpu_mhz"),now.optInt("cpu_limit_mhz")))
+                .append(now.has("cpu_max_mhz")?String.format(root," (top %d)",now.optInt("cpu_max_mhz")):"");
+            if(now.has("main_thread_busy_percent"))text.append(String.format(root," · X3 thread %d%%",now.optInt("main_thread_busy_percent")));
+            if(now.has("gpu_busy_percent"))text.append(String.format(root,"\nGPU %d%% · %d MHz",now.optInt("gpu_busy_percent"),now.optInt("gpu_mhz")))
+                .append(now.has("gpu_limit_mhz")?String.format(root," (limit %d)",now.optInt("gpu_limit_mhz")):"");
+        }
+        if(launch!=null&&launch.has("renderer"))text.append("\n").append(launch.optString("renderer"))
+            .append(launch.has("dxvk_loaded")?" · DXVK "+launch.optString("dxvk_loaded"):"");
+        return text.toString();
+    }
     private void updateOverlay(){
         if(overlay==null||controller==null)return;
         boolean visible=(overlayPinned||overlayPeek)&&!menuOpen&&!keyboardOpen&&!mappingsOpen;
@@ -167,9 +242,12 @@ public final class GameActivity extends Activity {
             if(insets!=null){insets.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);insets.hide(WindowInsets.Type.systemBars());}
         }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
-    private boolean gameInputActive(){return hasWindowFocus()&&!menuOpen&&!keyboardOpen&&!mappingsOpen&&!failureShown;}
+    private boolean resumed;
+    /** The second-screen panel may take window focus on some devices: the game keeps the gamepad then. */
+    private boolean gameInputActive(){return (hasWindowFocus()||resumed&&secondScreen!=null&&secondScreen.showing())&&!menuOpen&&!keyboardOpen&&!mappingsOpen&&!failureShown;}
     private void setMenuOpen(boolean open){
         menuOpen=open;menuLayer.setVisibility(open?View.VISIBLE:View.GONE);gear.setAlpha(open?1f:.6f);
+        if(perfOverlay!=null)perfOverlay.setVisibility(perfMode==0||open?View.GONE:View.VISIBLE);
         if(controller!=null)controller.capture(gameInputActive());
         if(open){display.input.releaseAll();display.releasePointerCapture();menu.getChildAt(0).requestFocus();}else display.requestFocus();
         updateOverlay();
@@ -215,7 +293,10 @@ public final class GameActivity extends Activity {
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event){return gameInputActive()&&controller!=null&&controller.motion(event)||super.dispatchGenericMotionEvent(event);}
     @Override public void onBackPressed(){if(display.hasPointerCapture()){display.releasePointerCapture();setMenuOpen(true);return;}if(menuOpen)setMenuOpen(false);else super.onBackPressed();}
     @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus&&!keyboardOpen)immersive();if(controller!=null)controller.capture(gameInputActive());if(!focus&&display!=null)display.input.releaseAll();}
-    @Override protected void onPause(){if(controller!=null)controller.capture(false);if(display!=null)display.input.releaseAll();super.onPause();}
+    @Override protected void onResume(){super.onResume();resumed=true;if(controller!=null)controller.capture(gameInputActive());}
+    @Override protected void onPause(){resumed=false;if(controller!=null)controller.capture(false);if(display!=null)display.input.releaseAll();super.onPause();}
+    @Override protected void onStart(){super.onStart();if(secondScreen!=null&&prefs.getBoolean("second_screen",false))secondScreen.show();}
+    @Override protected void onStop(){if(secondScreen!=null)secondScreen.hide();super.onStop();}
     /** The surface reader stopped: show RFB frames instead, in the same session. */
     private void nativeFailed(String reason){
         if(!nativeActive)return;
@@ -223,7 +304,7 @@ public final class GameActivity extends Activity {
         if(nativeDisplay!=null){nativeDisplay.close();nativeDisplay.setVisibility(View.GONE);}
         display.send(r->r.request(false));display.postInvalidate();
     }
-    @Override protected void onDestroy(){if(nativeDisplay!=null)nativeDisplay.close();handler.removeCallbacksAndMessages(null);if(layerBanner!=null)layerBanner.animate().cancel();if(controller!=null)controller.close();if(display!=null)display.close();super.onDestroy();}
+    @Override protected void onDestroy(){boost.close();if(secondScreen!=null)secondScreen.hide();SecondScreen.forget();if(nativeDisplay!=null)nativeDisplay.close();handler.removeCallbacksAndMessages(null);if(layerBanner!=null)layerBanner.animate().cancel();if(controller!=null)controller.close();if(display!=null)display.close();super.onDestroy();}
 
     private final class GameView extends View implements RfbConnection.Screen {
         private final Object pixelsLock=new Object();

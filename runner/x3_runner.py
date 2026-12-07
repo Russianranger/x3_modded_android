@@ -15,6 +15,7 @@ Interface with the Android app (unchanged contract from TRASC):
   /session/display.sock   RFB display; /session/input.sock relative pointer; /session/audio.sock
 """
 import hashlib
+import collections
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -239,12 +240,12 @@ class MainThreadProfile:
         self.calls = {'loading': {}, 'playing': {}, 'below_cap': {}}
 
     def sample(self, *phases):
-        if self.pid is None: return
+        if self.pid is None: return None
         task = self.proc / str(self.pid) / 'task' / str(self.pid)
         try:
             stat = (task / 'stat').read_text()
             state = THREAD_STATES.get(stat[stat.rindex(')') + 2], 'other')
-        except (OSError, ValueError, IndexError): return
+        except (OSError, ValueError, IndexError): return None
         try: call = (task / 'syscall').read_text().split(maxsplit=1)[0]
         except (OSError, IndexError): call = ''
         with self.lock:
@@ -254,6 +255,7 @@ class MainThreadProfile:
                 if call.isdecimal():
                     key = state + ':' + ARM64_SYSCALLS.get(int(call), call)
                     self.calls[phase][key] = self.calls[phase].get(key, 0) + 1
+        return state
 
     def report(self):
         """Shares of samples per phase: states, then the eight commonest state:syscall pairs."""
@@ -292,6 +294,7 @@ class ClockProfile:
         self.lock = threading.Lock()
         self.bands = {}
         self.gpu_readable = None
+        self.last = {}
         self.cpu_max = read_number(self.cpu / 'cpuinfo_max_freq') if self.cpu else None
 
     def sample(self, band):
@@ -301,6 +304,9 @@ class ClockProfile:
             values['cpu_limit_mhz'] = read_number(self.cpu / 'scaling_max_freq', 1e-3)
         values['gpu_busy_percent'] = read_number(self.kgsl / 'gpu_busy_percentage')
         values['gpu_mhz'] = read_number(self.kgsl / 'devfreq' / 'cur_freq', 1e-6) or read_number(self.kgsl / 'gpuclk', 1e-6)
+        # The GPU's ceiling right now (0.1.15): power modes and heat cap it as they do the CPU.
+        values['gpu_limit_mhz'] = read_number(self.kgsl / 'devfreq' / 'max_freq', 1e-6) or read_number(self.kgsl / 'max_gpuclk', 1e-6)
+        self.last = {key: round(value) for key, value in values.items() if value is not None}
         if not self.gpu_readable: self.gpu_readable = values['gpu_busy_percent'] is not None
         with self.lock:
             totals = self.bands.setdefault(band, {'samples': 0})
@@ -652,6 +658,14 @@ def program_path(relative, game=GAME):
     return path
 
 
+# DXVK's own HUD (0.1.15: off by default; the app's overlay shows frame rate and clocks and can be
+# switched in game, which DXVK's cannot). True/False from older launchers mean full/off.
+DXVK_HUD_MODES = {'off': '0', 'fps': 'fps', 'full': 'devinfo,fps,frametimes,gpuload,memory,compiler', True: 'devinfo,fps,compiler', False: '0'}
+# Turnip's rendering: automatic per render pass, or forced to system memory or to tile memory
+# (GMEM), to compare frame rates when the GPU is the limit.
+TURNIP_RENDERING = {'auto': '', 'sysmem': 'sysmem', 'gmem': 'gmem'}
+
+
 def validate_request(request, game=GAME):
     if request.get('mode') not in ('game', 'program'): raise ValueError('Choose game or program mode')
     if request.get('resolution') not in RESOLUTIONS: raise ValueError('Unsupported resolution')
@@ -662,8 +676,10 @@ def validate_request(request, game=GAME):
     if request.get('cpu_affinity', 'prime') not in ('prime', 'available', 'game'): raise ValueError('Unsupported CPU affinity')
     if request.get('runtime_mode', 'auto') not in ('auto', 'compatibility'): raise ValueError('Unsupported runtime mode')
     client_presentation.options(request)
-    for key in ('audio', 'dxvk_hud', 'diagnostic_logging', 'sound_diagnostics', 'vsync', 'controller_passthrough'):
+    for key in ('audio', 'diagnostic_logging', 'sound_diagnostics', 'vsync', 'controller_passthrough'):
         if not isinstance(request.get(key, False), bool): raise ValueError('Invalid option: ' + key)
+    if request.get('dxvk_hud', 'off') not in DXVK_HUD_MODES: raise ValueError('Invalid option: dxvk_hud')
+    if request.get('turnip_rendering', 'auto') not in TURNIP_RENDERING: raise ValueError('Invalid option: turnip_rendering')
     arguments = request.get('arguments', [])
     if (not isinstance(arguments, list) or len(arguments) > 32
             or any(not isinstance(a, str) or len(a) > 512 or '\0' in a for a in arguments)):
@@ -754,7 +770,10 @@ class Supervisor:
             dxvk = request.get('dxvk_version', client_vulkan.DEFAULT_DXVK)
             self.status['dxvk_requested'] = dxvk
             client_vulkan.configure_environment(self.env, HERE, SESSION, PREFIX, version, dxvk)
-            self.env['DXVK_HUD'] = 'devinfo,fps,compiler' if request.get('dxvk_hud', True) else '0'
+            self.env['DXVK_HUD'] = DXVK_HUD_MODES[request.get('dxvk_hud', 'off')]
+            if TURNIP_RENDERING[request.get('turnip_rendering', 'auto')]:
+                self.env['TU_DEBUG'] = TURNIP_RENDERING[request['turnip_rendering']]
+            self.status['turnip_rendering'] = request.get('turnip_rendering', 'auto')
             self.env['DXVK_CONFIG'] = self.status['dxvk_configuration'] = dxvk_configuration(request)
         else:
             self.env['WINEDLLOVERRIDES'] += ';d3d9=b'
@@ -1045,14 +1064,18 @@ class Supervisor:
         clocks = ClockProfile(fastest[0] if fastest else None)
         cap = self.request.get('display_fps', 60)
         ticks = repins = 0
+        recent = collections.deque(maxlen=20)
         while not self.stopping():
             seen = self.wine_log.last_present_seen if self.wine_log else None
             if seen is not None and time.monotonic() - seen < 4:
                 band = frame_band(self.wine_log, cap)
-                self.profile.sample(*(('playing', 'below_cap') if band == 'below_cap' else ('playing',)))
+                recent.append(self.profile.sample(*(('playing', 'below_cap') if band == 'below_cap' else ('playing',))) == 'running')
                 if not ticks % 20:
                     clocks.sample(band)
                     self.status['clock_profile'] = report = clocks.report()
+                    # For the in-game overlay and the second screen: this second's numbers.
+                    self.status['clock_now'] = dict(clocks.last, cpu_max_mhz=report.get('cpu_max_mhz'),
+                                                    main_thread_busy_percent=round(100 * sum(recent) / max(len(recent), 1)))
                     hint = clock_hint(report)
                     if hint: self.status['performance_hint'] = hint
             else:
@@ -1079,7 +1102,10 @@ class Supervisor:
     def watch_spin(self, sample, seconds):
         main = [t for t in sample['threads']
                 if t['tid'] == t['pid'] and t['name'].lower() == self.game_name[:15].lower()]
-        if main: self.profile.pid = main[0]['pid']
+        if main:
+            self.profile.pid = main[0]['pid']
+            # The app's performance hint session (0.1.15) asks Android to clock this thread up.
+            self.status['game_main_tid'] = main[0]['pid']
         if main and self.spin.observe(main[0], seconds) and 'warning' not in self.status:
             profile = self.request.get('cpu_profile', DEFAULT_CPU_PROFILE)
             self.status['main_thread_spinning'] = True
