@@ -884,7 +884,8 @@ before: 146 s, median 32).
   of Wine's 66-tap FIR: about a third of the mixer's CPU time, near-identical sound. The
   launcher's **Sound resampling** option switches back. CI checks tone quality and CPU time
   against the stock DLL and runs Wine's DirectSound suites.
-- The patched Wine DLLs are compiled with SSE2 maths, like the runtime's own Kron4ek DLLs.
-  gcc's i686 default had made them x87 code, which Box64 runs slower: in CI, Wine's own FIR
-  built that way took 1.5 times the stock DLL's CPU time.
+- `dsound.dll` is compiled with SSE2 maths, like the runtime's own Kron4ek DLLs: as x87 code
+  (gcc's i686 default), which Box64 also runs slower, Wine's own FIR took 1.5 times the stock
+  DLL's CPU time in CI. amstream and winegstreamer stay as built for the Thor runs: built with
+  SSE2, the untimed-movie seek scenario hung in CI.
 - DXVK 2.7.1 as a third choice (pinned upstream release, checked against its hash).

@@ -17,18 +17,21 @@ git -C "$work/src" fetch -q --depth 1 https://github.com/wine-mirror/wine.git "r
 git -C "$work/src" checkout -q "$tag"
 for patch in "$repo"/patches/wine/*.patch; do git -C "$work/src" apply "$patch"; echo "applied $(basename "$patch")"; done
 mkdir "$work/build" && cd "$work/build"
-# SSE2 maths like the runtime's own Kron4ek DLLs (their dsound.dll: ~2000 SSE instructions, ~60 x87).
-# gcc's i686 default is x87, which Box64 runs slower and which made the FIR ~1.5x slower in CI.
-i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse" "$work/src/configure" -q --enable-archs=i386,x86_64 --without-x --without-freetype --with-gstreamer \
+"$work/src/configure" -q --enable-archs=i386,x86_64 --without-x --without-freetype --with-gstreamer \
     --without-alsa --without-pulse --without-oss --without-vulkan --without-opengl --without-gnutls \
     --without-krb5 --without-sane --without-usb --without-v4l2 --without-wayland --without-cups \
     --without-dbus --without-fontconfig --without-gphoto --without-netapi --without-pcap --without-pcsclite \
     --without-sdl --without-udev --without-unwind --without-capi --without-inotify --without-xcomposite >/dev/null
 grep -q "^enable_winegstreamer *= *no" Makefile 2>/dev/null && { echo "configure left winegstreamer out (GStreamer development files missing?)" >&2; exit 1; }
-targets=(dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe
-         dlls/dsound/tests/i386-windows/dsound_test.exe)
-for dll in "${dlls[@]}"; do targets+=("dlls/$dll/i386-windows/$dll.dll"); done
-make -s -j"$(nproc)" "${targets[@]}"
+# amstream and winegstreamer keep gcc's i686 defaults (x87 maths), the build checked on the Thor:
+# built with SSE2, the untimed-movie seek scenario hung in CI.
+make -s -j"$(nproc)" dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe \
+    dlls/amstream/i386-windows/amstream.dll dlls/winegstreamer/i386-windows/winegstreamer.dll
+# dsound gets SSE2 maths like the runtime's own Kron4ek DLLs (their dsound.dll: ~2000 SSE
+# instructions, ~60 x87). As x87 code, which Box64 also runs slower, Wine's FIR took 1.5 times
+# the stock DLL's CPU time in CI.
+make -s -j"$(nproc)" i386_CFLAGS="-g -O2 -msse2 -mfpmath=sse" \
+    dlls/dsound/i386-windows/dsound.dll dlls/dsound/tests/i386-windows/dsound_test.exe
 for dll in "${dlls[@]}"; do cp "dlls/$dll/i386-windows/$dll.dll" "$out/"; done
 cp dlls/amstream/tests/i386-windows/amstream_test.exe dlls/quartz/tests/i386-windows/quartz_test.exe \
    dlls/dsound/tests/i386-windows/dsound_test.exe "$out/"
