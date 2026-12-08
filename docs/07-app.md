@@ -970,3 +970,17 @@ before: 146 s, median 32).
   stays as the fallback. The lean CPU profile is gone: it hung X3 after the launch window.
 - Patch 0014: DirectSound resamples X3's pitched-up voices (up to 61 kHz) with a stretched
   24-tap filter instead of Wine's FIR, about half the mixer CPU for X3's mix.
+
+**Changes in 0.1.20:**
+
+- Second screen, Map page: the universe drawn from the game's own files, mods included (sector
+  owners in colour, names, gate links, suns, planets, stations and asteroids per sector; pinch
+  or double-tap to zoom, drag to pan, tap for details), with the map keys in a strip below. The
+  runner builds it at the lowest CPU priority when X3 starts (runner/x3_universe.py) and only
+  again when the game's catalogs or loose map and text files change. It is the universe as
+  defined at a new game, not live.
+- Options > Diagnostics: **Profile X3's main thread**. x3pin samples X3's main thread 40 times
+  a second and writes ten-second summaries to `x3-profile.log`: the share of each module, the
+  hottest functions (a module's nearest export, or a 4 KB page of X3AP.exe) and which module
+  called into each library. It is for finding where the world load and the in-flight pauses go.
+- The runner reports the DynaCache folder the active Box64 build uses.

@@ -20,6 +20,30 @@ static int loaded(void)
     return GetModuleHandleW(L"rsaenh.dll") && GetModuleHandleW(L"crypt32.dll") && GetModuleHandleW(L"bcrypt.dll");
 }
 
+/* About six seconds: most of it in this program's own loop, the rest in msvcrt's strlen (called
+ * through a pointer so the compiler cannot inline it). x3pin's profiler must find both. */
+static volatile unsigned int sink;
+static __attribute__((noinline)) unsigned int own_loop(unsigned int n)
+{
+    unsigned int i, x = n;
+    for (i = 0; i < 200000; i++) x = x * 1664525u + 1013904223u;
+    return x;
+}
+static int burn(void)
+{
+    size_t (__cdecl *length)(const char *) = (void *)GetProcAddress(LoadLibraryA("msvcrt.dll"), "strlen");
+    static char text[100000];
+    DWORD start = GetTickCount();
+    MSG msg;
+    memset(text, 'x', sizeof(text) - 1);
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    while (GetTickCount() - start < 6000) {
+        sink += own_loop(sink);
+        sink += (unsigned int)length(text);
+    }
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, int show)
 {
     int expect_pinned = strstr(command_line, "--expect-pinned") != NULL, i, result;
@@ -29,6 +53,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     (void)instance; (void)previous; (void)show;
 
     if (strstr(command_line, "--exit7")) return 7;   /* exit-code passthrough check */
+    if (strstr(command_line, "--burn")) return burn();  /* x3pin's profiler: a known hot spot */
     if (expect_pinned && !strstr(command_line, "\"two words\"")) {
         fprintf(stderr, "pin_target: arguments not passed through: [%s]\n", command_line);
         return 3;

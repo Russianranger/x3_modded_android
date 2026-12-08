@@ -101,7 +101,8 @@ class RequestTests(unittest.TestCase):
     def test_cpu_profiles_are_validated(self):
         for profile in ("fast", "fastest", "balanced", "accurate"):
             x3_runner.validate_request(dict(self.request, cpu_profile=profile), self.game)
-        for key, value in (("cpu_profile", "turbo"), ("controller_passthrough", "yes")):
+        x3_runner.validate_request(dict(self.request, profile_main_thread=True), self.game)
+        for key, value in (("cpu_profile", "turbo"), ("controller_passthrough", "yes"), ("profile_main_thread", "yes")):
             with self.assertRaises(ValueError, msg=key):
                 x3_runner.validate_request(dict(self.request, **{key: value}), self.game)
 
@@ -262,6 +263,9 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertEqual(x3_runner.DEFAULT_BOX64_BUILD, "next")
         # lean hung X3 on the Thor (0.1.18) and is gone
         self.assertNotIn("lean", x3_runner.CPU_PROFILES)
+
+    def test_profiler_writes_where_the_app_exports_logs(self):
+        self.assertEqual(x3_runner.PROFILE_LOG, x3_runner.LOGS / "x3-profile.log")
 
     def test_newer_dxvk_runs_with_strong_memory_ordering(self):
         self.assertEqual(x3_runner.experimental_dxvk_box64({"dxvk_version": "2.5.3"}), {})

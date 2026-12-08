@@ -15,13 +15,15 @@ import java.nio.charset.StandardCharsets;
 /**
  * The second-screen companion panel: live stats, pages of X3 hotkeys built from
  * controls/second-screen.json and the keymap, a touchpad for X3's mouse-driven menus, and a Map
- * page that holds the map keys until a map view exists. It only draws and reports touches: the
- * Host (GameActivity) sends keys and pointer moves to the game.
+ * page. It only draws and reports touches: the Host (GameActivity) sends keys and pointer moves
+ * to the game.
  *
  * 0.1.18: drawn as a ship console (ConsoleStyle). Each key is a console button in its group's
  * colour with its name, what it does, its group and the X3 key it sends; its light comes on
  * while it is held. 0.1.19: an animated circuit board behind the keys, and a STATS key on the
  * tab row that shows or hides the status readout (both also in Options > Second screen).
+ * 0.1.20: the Map page draws the universe from the game files (UniverseMapView), with the map
+ * keys in a strip below it.
  */
 final class CompanionPanel extends LinearLayout {
     interface Host {
@@ -43,6 +45,7 @@ final class CompanionPanel extends LinearLayout {
     private final android.content.SharedPreferences prefs;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private int page;
+    private UniverseMapView universe;
     private final Runnable tick=new Runnable(){@Override public void run(){stats.setText(host.panelStats());handler.postDelayed(this,1000);}};
 
     CompanionPanel(Context context,Host host){
@@ -121,11 +124,13 @@ final class CompanionPanel extends LinearLayout {
         if(kind.equals("touchpad")){body.addView(touchpad());return;}
         LinearLayout column=new LinearLayout(getContext());column.setOrientation(VERTICAL);
         if(kind.equals("map")){
-            TextView note=new TextView(getContext());note.setTextColor(MUTED);note.setTextSize(12);note.setPadding(dp(6),dp(4),dp(6),dp(4));
-            note.setText("Map view: planned for this screen. For now these keys open and zoom X3's maps on the top screen.");
-            column.addView(note);
-        }
-        column.addView(grid(spec.optJSONArray("actions")),new LayoutParams(-1,0,1));
+            // kept between visits, so the zoom and the chosen sector stay
+            if(universe==null)universe=new UniverseMapView(getContext(),new File(new AppPaths(getContext()).logs,"cache/x3-universe.json"));
+            if(universe.getParent()!=null)((ViewGroup)universe.getParent()).removeView(universe);
+            LayoutParams mp=new LayoutParams(-1,0,1);mp.setMargins(dp(4),dp(4),dp(4),dp(2));
+            column.addView(universe,mp);
+            column.addView(strip(spec.optJSONArray("actions")),new LayoutParams(-1,dp(64)));
+        }else column.addView(grid(spec.optJSONArray("actions")),new LayoutParams(-1,0,1));
         body.addView(column,new FrameLayout.LayoutParams(-1,-1));
     }
 
@@ -170,17 +175,43 @@ final class CompanionPanel extends LinearLayout {
             foot.addView(chip);
             key.addView(foot);
 
-            key.setOnTouchListener((v,event)->{
-                switch(event.getActionMasked()){
-                    case MotionEvent.ACTION_DOWN:v.setPressed(true);host.panelKeys(combo,true);v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);return true;
-                    case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:v.setPressed(false);host.panelKeys(combo,false);return true;
-                    default:return true;
-                }
-            });
+            holdKey(key,combo);
             GridLayout.LayoutParams p=new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED,1f),GridLayout.spec(GridLayout.UNDEFINED,1f));
             p.width=0;p.height=dp(92);p.setMargins(dp(4),dp(4),dp(4),dp(4));grid.addView(key,p);
         }
         ScrollView scroll=new ScrollView(getContext());scroll.setVerticalScrollBarEnabled(false);scroll.addView(grid);return scroll;
+    }
+
+    private void holdKey(View key,String combo){
+        key.setOnTouchListener((v,event)->{
+            switch(event.getActionMasked()){
+                case MotionEvent.ACTION_DOWN:v.setPressed(true);host.panelKeys(combo,true);v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);return true;
+                case MotionEvent.ACTION_UP:case MotionEvent.ACTION_CANCEL:v.setPressed(false);host.panelKeys(combo,false);return true;
+                default:return true;
+            }
+        });
+    }
+
+    /** The map keys in one row of small console buttons: name over the X3 key. */
+    private View strip(JSONArray ids){
+        LinearLayout row=new LinearLayout(getContext());row.setOrientation(HORIZONTAL);
+        for(int i=0;ids!=null&&i<ids.length();i++){
+            JSONObject action=actions==null?null:actions.optJSONObject(ids.optString(i));
+            if(action==null)continue;
+            String combo=action.optString("key"),name=action.optString("short"),label=action.optString("label",name);
+            int accent=ConsoleStyle.accent(action.optString("group"));
+            LinearLayout key=new LinearLayout(getContext());key.setOrientation(VERTICAL);key.setClickable(true);key.setGravity(Gravity.CENTER_VERTICAL);
+            key.setBackground(new ConsoleStyle.Plate(getContext(),accent,8,true,false));key.setPadding(dp(11),dp(4),dp(20),dp(4));
+            key.setContentDescription(name+", "+label+", key "+keyLabel(combo));
+            TextView title=new TextView(getContext());title.setText(name);title.setTextSize(12);title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(TEXT);title.setSingleLine(true);key.addView(title);
+            TextView chip=new TextView(getContext());chip.setText(keyLabel(combo));chip.setTextSize(10);chip.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+            chip.setTextColor(AMBER);chip.setSingleLine(true);key.addView(chip);
+            holdKey(key,combo);
+            LayoutParams p=new LayoutParams(-2,-1);p.setMargins(dp(3),dp(3),dp(3),dp(3));row.addView(key,p);
+        }
+        HorizontalScrollView scroll=new HorizontalScrollView(getContext());scroll.setHorizontalScrollBarEnabled(false);scroll.addView(row);
+        return scroll;
     }
 
     /** Drag to move X3's pointer, tap to click, two-finger tap for the right button. */

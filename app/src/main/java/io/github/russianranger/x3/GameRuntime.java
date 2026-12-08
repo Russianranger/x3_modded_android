@@ -18,7 +18,7 @@ final class GameRuntime {
     static synchronized GameRuntime get(Context context){if(instance==null)instance=new GameRuntime(context.getApplicationContext());return instance;}
     static final List<String> RESOLUTIONS=Arrays.asList("1280x720","1600x900","1920x1080","1366x768","1024x768","800x600");
     private static final String[] RUNNER={"x3_runner.py","client_audio.py","client_vulkan.py","client_presentation.py","client_xauthority.py",
-        "client_metrics.py","log_retention.py","runtime_probe.py","pe_info.py"};
+        "client_metrics.py","log_retention.py","runtime_probe.py","pe_info.py","x3_universe.py"};
     private static final String[] PAYLOAD={"libasound_module_pcm_trasc.so","audio-bundle.json","turnip.so","turnip-26.0.0.so","vulkan-probe",
         "dxvk-d3d9.dll","dxvk-d3d9-x64.dll","dxvk-2.7.1-d3d9.dll","dxvk-2.7.1-d3d9-x64.dll","dxvk-3.1.1-d3d9.dll","dxvk-3.1.1-d3d9-x64.dll","vulkan-bundle.json","wineserver","wineserver-patch.json","x11-frame-bridge","presentation-bundle.json",
         "payload-provenance.json","box64","box64-build.json","box64-next","box64-next-build.json","x3pin.exe","wintools-build.json","amstream.dll","winegstreamer.dll","dsound.dll","wine-dlls.json"};
@@ -119,6 +119,7 @@ final class GameRuntime {
                 .put("runtime_mode",options.optString("runtime_mode","auto"))
                 .put("diagnostic_logging",options.optBoolean("diagnostic_logging",false))
                 .put("sound_diagnostics",options.optBoolean("sound_diagnostics",false))
+                .put("profile_main_thread",options.optBoolean("profile_main_thread",false))
                 .put("controller_passthrough",options.optBoolean("controller_passthrough",false));
             transientPaths.prepare();paths.prefix.mkdirs();paths.saves.mkdirs();
             stageAssets();

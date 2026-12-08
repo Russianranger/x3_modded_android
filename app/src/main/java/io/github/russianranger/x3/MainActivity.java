@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private TextView statusView,runtimeView,gameView,readinessView,summaryView;
     private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode,resampler,box64;
     private EditText arguments;
-    private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints,panelStats,panelAnimation;
+    private CheckBox profileGame,audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints,panelStats,panelAnimation;
     private Button mediaButton,playButton,stopButton,setupShortcut,cancel;private JSONObject mediaManifest;
     private final List<Button> tabButtons=new ArrayList<>();
     private final List<ScrollView> pages=new ArrayList<>();
@@ -141,6 +141,8 @@ public final class MainActivity extends Activity {
         LinearLayout diag=card(options,"Diagnostics (next launch only)");
         diagnostics=check(diag,"Verbose Wine logging (slower)",prefs.getBoolean("diagnostic_logging",false));
         soundDiagnostics=check(diag,"Media diagnostics (much slower: traces every sound and video call)",prefs.getBoolean("sound_diagnostics",false));
+        profileGame=check(diag,"Profile X3's main thread: where loading and play spend their time (x3-profile.log; costs a few % CPU)",
+            prefs.getBoolean("profile_main_thread",false));
 
         // --- Setup ---
         LinearLayout runtimeCard=card(setup,"Runtime");
@@ -277,6 +279,7 @@ public final class MainActivity extends Activity {
                 .put("audio_resampler",resamplerValue(String.valueOf(resampler.getSelectedItem())))
                 .put("box64_build",String.valueOf(box64.getSelectedItem()).startsWith("December")?"next":"pinned")
                 .put("diagnostic_logging",diagnostics.isChecked()).put("sound_diagnostics",soundDiagnostics.isChecked())
+                .put("profile_main_thread",profileGame.isChecked())
                 .put("controller_passthrough",passthrough.isChecked());
         }catch(org.json.JSONException e){return;}
         // Diagnostics are for one run: left on, they slow every later game down (one run with media
@@ -296,6 +299,7 @@ public final class MainActivity extends Activity {
             .putString("perf_overlay",String.valueOf(perfOverlay.getSelectedItem())).putString("dxvk_hud_mode",String.valueOf(dxvkHud.getSelectedItem()))
             .putString("gpu_mode",String.valueOf(gpuMode.getSelectedItem())).putBoolean("second_screen",secondScreen.isChecked())
             .putBoolean("diagnostic_logging",diagnostics.isChecked()).putBoolean("sound_diagnostics",soundDiagnostics.isChecked())
+            .putBoolean("profile_main_thread",profileGame.isChecked())
             .putBoolean("controller_passthrough",passthrough.isChecked()).putBoolean("performance_hints",performanceHints.isChecked())
             .putBoolean("panel_stats",panelStats.isChecked()).putBoolean("panel_animation",panelAnimation.isChecked())
             .putString("audio_resampler",String.valueOf(resampler.getSelectedItem()))

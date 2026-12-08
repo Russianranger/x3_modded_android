@@ -33,6 +33,7 @@ import client_audio
 import client_presentation
 import client_vulkan
 import pe_info
+import x3_universe
 from client_metrics import LAUNCH_ENV, process_threads, allow_game_cpus, place_game_threads, fastest_cpus, fast_cpus
 from client_xauthority import write_xauthority
 
@@ -709,7 +710,7 @@ def validate_request(request, game=GAME):
     if request.get('cpu_affinity', 'prime') not in ('prime', 'available', 'game'): raise ValueError('Unsupported CPU affinity')
     if request.get('runtime_mode', 'auto') not in ('auto', 'compatibility'): raise ValueError('Unsupported runtime mode')
     client_presentation.options(request)
-    for key in ('audio', 'diagnostic_logging', 'sound_diagnostics', 'vsync', 'controller_passthrough'):
+    for key in ('audio', 'diagnostic_logging', 'sound_diagnostics', 'vsync', 'controller_passthrough', 'profile_main_thread'):
         if not isinstance(request.get(key, False), bool): raise ValueError('Invalid option: ' + key)
     if request.get('dxvk_hud', 'off') not in DXVK_HUD_MODES: raise ValueError('Invalid option: dxvk_hud')
     if request.get('turnip_rendering', 'auto') not in TURNIP_RENDERING: raise ValueError('Invalid option: turnip_rendering')
@@ -737,6 +738,12 @@ def windows_path(relative):
 X3PIN = HERE / 'x3pin.exe'      # native/x3pin: keeps the CryptoAPI DLLs loaded in the game
 X3PIN_WINDOWS = 'Z:' + str(X3PIN).replace('/', '\\')
 X3PIN_LOG = SESSION / 'x3pin.log'   # x3pin's report (its console stderr is not ours to read)
+# x3pin's sampling profiler (Options > Diagnostics, 0.1.20): X3's main thread, 40 samples a second,
+# summarised every ten seconds by module, nearest export and calling module.
+PROFILE_LOG = LOGS / 'x3-profile.log'
+# The second screen's universe map (0.1.20), built from the game files; in a subfolder so log
+# exports leave it out. Rebuilt only when the game's catalogs or loose map and text files change.
+UNIVERSE_MAP = LOGS / 'cache' / 'x3-universe.json'
 X3PIN_SUMMARY = re.compile(r'x3pin: (\d+) of (\d+) DLLs pinned \(([^)]{0,40})\)')
 
 
@@ -789,6 +796,9 @@ class Supervisor:
                         WINE_D3D_CONFIG='csmt=1', X3PIN_LOG='Z:' + str(X3PIN_LOG).replace('/', '\\'),
                         **{LAUNCH_ENV: self.launch_token})
         self.status['controller_passthrough'] = request.get('controller_passthrough', False)
+        if request.get('profile_main_thread', False):
+            self.env['X3PROF_LOG'] = 'Z:' + str(PROFILE_LOG).replace('/', '\\')
+            self.status['profile_log'] = PROFILE_LOG.name
         addon = media_addon()
         self.status['media_addon'] = {k: addon.get(k) for k in ('version', 'sha256')} if addon else None
         if addon:
@@ -831,7 +841,7 @@ class Supervisor:
         except (AttributeError, OSError): affinity = []
         self.update(cpu_settings={k: v for k, v in self.env.items() if k.startswith('BOX64_')}, available_cpu_ids=affinity,
                     android_cpuset=android_cpuset(), prime_cpus=sorted(fastest_cpus()), big_cpus=sorted(fast_cpus()),
-                    dynacache_at_launch=dynacache_summary())
+                    dynacache_at_launch=dynacache_summary(self.env.get("BOX64_DYNACACHE_FOLDER")))
 
     @contextmanager
     def timed(self, name):
@@ -842,6 +852,14 @@ class Supervisor:
             self.status['timings_seconds'][name] = elapsed
             self.update()
             print(f'X3 timing: {name}={elapsed}s', flush=True)
+
+    def build_universe_map(self):
+        """At the lowest priority, so it never competes with X3's own load. The main loop's next
+        update() records the summary."""
+        try: os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+        except (AttributeError, OSError): pass
+        try: self.status['universe_map'] = x3_universe.write_map(GAME, UNIVERSE_MAP)
+        except Exception as error: self.status['universe_map'] = {'error': f'{type(error).__name__}: {error}'}
 
     def update(self, phase=None, **fields):
         if phase: self.status['phase'] = phase
@@ -993,7 +1011,7 @@ class Supervisor:
         if self.request.get('runtime_acceleration') == 'seccomp' and not observed:
             raise RuntimeError('Runtime acceleration was not confirmed. Choose Compatibility runtime mode and export Logs.')
         for name in ('x3-wine.log', 'x3-prefix.log', 'x3-display.log', 'x3-graphics.log', 'x3-threads.log',
-                     'x3-vulkan.log', 'client-input.log', 'client-frame-bridge.log'):
+                     'x3-vulkan.log', 'client-input.log', 'client-frame-bridge.log', PROFILE_LOG.name):
             archive_log(LOGS / name)
         (LOGS / 'x3-wine.overflow.log').unlink(missing_ok=True)
         X3PIN_LOG.unlink(missing_ok=True)
@@ -1018,6 +1036,7 @@ class Supervisor:
         if self.request.get('mode') == 'game':
             try: self.update(media_files=media_survey())
             except OSError as error: self.update(media_files={'error': str(error)})
+            threading.Thread(target=self.build_universe_map, daemon=True).start()
         if self.request.get('renderer', 'turnip') == 'turnip':
             self.update(dxvk_d3d9_sha256=client_vulkan.install_d3d9(
                 HERE, PREFIX, GAME, self.request.get('dxvk_version', client_vulkan.DEFAULT_DXVK)))
@@ -1057,7 +1076,7 @@ class Supervisor:
                 if profile: self.status['main_thread_profile'] = profile
                 if time.monotonic() - getattr(self, 'last_dynacache', 0) >= 60:
                     self.last_dynacache = time.monotonic()
-                    self.status['dynacache'] = dynacache_summary()
+                    self.status["dynacache"] = dynacache_summary(self.env.get("BOX64_DYNACACHE_FOLDER"))
                 self.status['thread_sample'] = {k: v for k, v in sample.items() if k != 'threads'}
                 self.status['thread_sample']['thread_count'] = len(sample['threads'])
                 if sample.get('game_running'):
