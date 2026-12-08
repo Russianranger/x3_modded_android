@@ -1,0 +1,97 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] amstream: Send EC_COMPLETE with the filter's lock released.
+
+0.1.20's logs from the Thor: hailing a station froze X3 with its voice looping. X3 had sought its
+face movie, the stream ended at once, and the stream thread's EndOfStream() held the media stream
+filter's lock while IMediaEventSink::Notify() waited for the graph's event lock; X3's main thread,
+pausing or running the graph, held that event lock in update_render_count(), whose is_renderer()
+enumerates the filter's pins under the filter's lock. Wine reported both critical sections timing
+out, each blocked by the other thread, every minute until the session was stopped.
+
+Take the graph's event sink under the filter's lock, and notify after releasing it, in Run() as
+well as EndOfStream(). x3media's endrace scenario ends a stream from a second thread while the
+first runs and pauses the graph 3000 times: stock deadlocks in the first second, every run.
+---
+ dlls/amstream/filter.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/amstream/filter.c b/dlls/amstream/filter.c
+index 27ee377..6d853b7 100644
+--- a/dlls/amstream/filter.c
++++ b/dlls/amstream/filter.c
+@@ -271,14 +271,26 @@ static HRESULT WINAPI filter_GetClassID(IMediaStreamFilter *iface, CLSID *clsid)
+     return S_OK;
+ }
+ 
+-static void send_ec_complete(struct filter *filter)
++/* The graph's event sink, for an EC_COMPLETE to be sent once filter->cs is released: the filter
++ * graph takes its event lock in Notify(), and holds it while it asks its filters whether they
++ * are renderers, which enumerates this filter's pins under filter->cs. Notifying under
++ * filter->cs deadlocked a stream thread's EndOfStream() against the application's Run(). */
++static IMediaEventSink *ec_complete_sink(struct filter *filter)
+ {
+     IMediaEventSink *event_sink;
+ 
+     if (!filter->graph)
+-        return;
++        return NULL;
+ 
+     if (FAILED(IFilterGraph_QueryInterface(filter->graph, &IID_IMediaEventSink, (void **)&event_sink)))
++        return NULL;
++
++    return event_sink;
++}
++
++static void send_ec_complete(struct filter *filter, IMediaEventSink *event_sink)
++{
++    if (!event_sink)
+         return;
+ 
+     IMediaEventSink_Notify(event_sink, EC_COMPLETE, S_OK,
+@@ -348,6 +360,7 @@ static HRESULT WINAPI filter_Pause(IMediaStreamFilter *iface)
+ static HRESULT WINAPI filter_Run(IMediaStreamFilter *iface, REFERENCE_TIME start)
+ {
+     struct filter *filter = impl_from_IMediaStreamFilter(iface);
++    IMediaEventSink *event_sink = NULL;
+ 
+     TRACE("iface %p, start %s.\n", iface, wine_dbgstr_longlong(start));
+     TRACE_(x3media)("filter %p runs.\n", filter);
+@@ -356,13 +369,15 @@ static HRESULT WINAPI filter_Run(IMediaStreamFilter *iface, REFERENCE_TIME start
+ 
+     if (filter->state != State_Running && filter->seekable_stream
+             && filter->eos_count == (LONG)filter->nb_streams)
+-        send_ec_complete(filter);
++        event_sink = ec_complete_sink(filter);
+ 
+     filter->start_time = start;
+     set_state(filter, State_Running);
+ 
+     LeaveCriticalSection(&filter->cs);
+ 
++    send_ec_complete(filter, event_sink);
++
+     return S_OK;
+ }
+ 
+@@ -811,6 +826,7 @@ static HRESULT WINAPI filter_Flush(IMediaStreamFilter *iface, BOOL cancel_eos)
+ static HRESULT WINAPI filter_EndOfStream(IMediaStreamFilter *iface)
+ {
+     struct filter *filter = impl_from_IMediaStreamFilter(iface);
++    IMediaEventSink *event_sink = NULL;
+ 
+     TRACE("filter %p.\n", filter);
+ 
+@@ -819,10 +835,12 @@ static HRESULT WINAPI filter_EndOfStream(IMediaStreamFilter *iface)
+     ++filter->eos_count;
+     if (filter->state == State_Running && filter->seekable_stream &&
+             filter->eos_count == (LONG)filter->nb_streams)
+-        send_ec_complete(filter);
++        event_sink = ec_complete_sink(filter);
+ 
+     LeaveCriticalSection(&filter->cs);
+ 
++    send_ec_complete(filter, event_sink);
++
+     return S_OK;
+ }
+ 

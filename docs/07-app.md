@@ -269,6 +269,21 @@ holds fixes and savings for all three, found on the Thor:
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0016, winegstreamer:** 0.1.20 on the Thor showed no comms faces. The MPEG-PS demuxer seeks
+  by pack clock, and in X3's face movie that clock is not even in order: a seek to 2765.9 s found
+  the GOP at 2840.3, one to 2833.4 the GOP at 2896.3, and beyond about 3000 s nothing at all, so
+  the stream ended at once. 0010's three corrections took a GOP 34-39 s late. Seeks now remember
+  where every position landed in the file and start from one that landed in place before. If
+  none did, they try up to twelve positions (the difference, then a widening scan), counting an
+  immediate end of stream as a landing nowhere. Out of probes, they take the latest landing up to
+  12 s early, and the decoder drops what comes before the target. CI scenario: a movie whose
+  clips' clocks jump back and forth (`faces-clips-scrambled.mpg`).
+- **0015, amstream:** hailing a station froze X3, with its voice looping. A face seek ended the
+  stream at once. The stream thread then held the media stream filter's lock while sending
+  EC_COMPLETE, which needs the graph's event lock. X3's main thread held that event lock while
+  the graph enumerated the filter's pins, which needs the filter's lock. EC_COMPLETE is now sent
+  after the filter's lock is released. CI scenario: the stream ended from a second thread while
+  the graph runs and pauses 3000 times. Stock deadlocks every time.
 - **0014, dsound:** the 0.1.18 mixer summary showed what X3 plays: six or seven mono 16-bit
   voices whose rates it changes all the time, 34 to 61 kHz, plus 44.1 kHz stereo music. Above
   48 kHz a voice still went through the FIR at 85 taps or more, and the mixer's busy share rose
@@ -984,3 +999,14 @@ before: 146 s, median 32).
   hottest functions (a module's nearest export, or a 4 KB page of X3AP.exe) and which module
   called into each library. It is for finding where the world load and the in-flight pauses go.
 - The runner reports the DynaCache folder the active Box64 build uses.
+
+**Changes in 0.1.21:**
+
+- Patch 0015: hailing a station no longer freezes X3. That was a lock-order deadlock between
+  amstream and the filter graph.
+- Patch 0016: comms faces find their place in X3's face movie again, even where the demuxer's
+  seeks land anywhere or nowhere.
+- The main-thread profiler samples five times a second instead of 40. In 0.1.20 each sample held
+  X3's main thread for tens of milliseconds, and after 20 s the sampling stopped altogether.
+  Each summary now says how long the samples held the thread. Sampling stops, with a note, if a
+  context does not arrive within half a second, and the thread always resumes.

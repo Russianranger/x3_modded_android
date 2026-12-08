@@ -141,7 +141,7 @@ public final class MainActivity extends Activity {
         LinearLayout diag=card(options,"Diagnostics (next launch only)");
         diagnostics=check(diag,"Verbose Wine logging (slower)",prefs.getBoolean("diagnostic_logging",false));
         soundDiagnostics=check(diag,"Media diagnostics (much slower: traces every sound and video call)",prefs.getBoolean("sound_diagnostics",false));
-        profileGame=check(diag,"Profile X3's main thread: where loading and play spend their time (x3-profile.log; costs a few % CPU)",
+        profileGame=check(diag,"Profile X3's main thread: where loading and play spend their time (x3-profile.log; slows X3 a little, and logs by how much)",
             prefs.getBoolean("profile_main_thread",false));
 
         // --- Setup ---

@@ -50,6 +50,11 @@ SCENARIOS = [
     ("comms faces (seeking in one MPEG-1 movie)", ["seek", "faces-clips.mpg", "8"], "fail"),
     ("comms faces in a movie without time stamps, as X3's is", ["seek", "faces-clips-untimed.mpg", "8"], "fail"),
     ("comms faces when the demuxer's seeks land seconds off, as in X3's movie", ["seek", "faces-clips-skewed.mpg", "8"], "fail"),
+    # Patch 0016: pack clocks out of order, so seeks land anywhere or nowhere (X3's movie in 0.1.20)
+    ("comms faces when the demuxer's seeks land anywhere, as in X3's movie", ["seek", "faces-clips-scrambled.mpg", "8"], "fail"),
+    # Patch 0015: amstream sent EC_COMPLETE under its filter lock while the graph took them the
+    # other way round (hailing a station froze X3 on the Thor). Stock deadlocks within a second.
+    ("the stream ending while the graph runs and pauses", ["endrace", "faces-clips.mpg", "3000"], "fail"),
     # Patch 0012: the decoders crashed when stopped while the splitter still delivered (a save
     # load on the Thor). Racy, so stock crashes in about half the runs: a "fail" there is likely,
     # not certain.

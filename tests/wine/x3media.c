@@ -12,6 +12,10 @@
  *                                          Every frame after a seek must show the clip sought, the
  *                                          first one at the target time, and no update may stall.
  *
+ *   x3media.exe endrace FILE CYCLES        runs and pauses the graph CYCLES times while another
+ *                                          thread ends the stream again and again: nothing may
+ *                                          deadlock (X3: hailing a station in 0.1.20).
+ *
  * Exit code 0 when the check passed. One line per result, prefixed "x3media:".
  * Build: i686-w64-mingw32-gcc -municode -O2 -o x3media.exe x3media.c -lole32 -luuid -lstrmiids -lddraw
  */
@@ -341,6 +345,69 @@ static int test_seek(const WCHAR *file, int clips)
     return !frames || wrong || off_target || failures;
 }
 
+/* X3 seeks a comms face, runs the graph and finds the movie's end at once (0.1.20 on the Thor,
+ * hailing a station: the demuxer found nothing after a seek), while it goes on pausing and running
+ * the graph. amstream's filter sent EC_COMPLETE to the graph under its own lock, and the graph
+ * asks each filter whether it is a renderer under its event lock, enumerating the filter's pins
+ * under the filter's lock: the stream thread and X3's main thread deadlocked (patch 0015). Here a
+ * second thread plays the stream thread's part, ending the stream and cancelling the end again,
+ * while this one runs and pauses the graph. */
+static volatile LONG end_race_done;
+
+static DWORD WINAPI end_race_streamer(void *arg)
+{
+    IMediaStreamFilter *filter = arg;
+    DWORD ends = 0;
+
+    while (!end_race_done)
+    {
+        IMediaStreamFilter_EndOfStream(filter);
+        IMediaStreamFilter_Flush(filter, TRUE);
+        ++ends;
+    }
+    return ends;
+}
+
+static int test_end_race(const WCHAR *file, int cycles)
+{
+    IMediaStreamFilter *filter;
+    IMediaControl *control;
+    IGraphBuilder *graph;
+    IMediaStream *stream;
+    IAMMultiMediaStream *mms;
+    HANDLE thread;
+    DWORD ends = 0;
+    HRESULT hr;
+    int i;
+
+    mms = create_stream(&mspid_primary_video, &stream);
+    if (FAILED(hr = IAMMultiMediaStream_OpenFile(mms, file, 0)))
+    {
+        printf("x3media: end race: open %ls: hr %#lx\n", file, hr);
+        return 1;
+    }
+    IAMMultiMediaStream_GetFilterGraph(mms, &graph);
+    IAMMultiMediaStream_GetFilter(mms, &filter);
+    IGraphBuilder_QueryInterface(graph, &iid_media_control, (void **)&control);
+    IMediaControl_Pause(control);
+    thread = CreateThread(NULL, 0, end_race_streamer, filter, 0, NULL);
+    for (i = 0; i < cycles; ++i)
+    {
+        IMediaControl_Run(control);
+        IMediaControl_Pause(control);
+    }
+    InterlockedExchange(&end_race_done, 1);
+    if (WaitForSingleObject(thread, 20000))
+    {
+        printf("x3media: end race %ls: the stream thread is stuck after %d run/pause cycles\n", file, cycles);
+        return 1;
+    }
+    GetExitCodeThread(thread, &ends);
+    IMediaControl_Stop(control);
+    printf("x3media: end race %ls: %d run/pause cycles against %lu ends of stream\n", file, cycles, ends);
+    return 0;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     int result = 2;
@@ -354,8 +421,11 @@ int wmain(int argc, WCHAR **argv)
         result = test_seek(argv[2], _wtoi(argv[3]));
     else if (argc == 4 && !wcscmp(argv[1], L"stops"))
         result = test_stops(argv[2], _wtoi(argv[3]));
+    else if (argc == 4 && !wcscmp(argv[1], L"endrace"))
+        result = test_end_race(argv[2], _wtoi(argv[3]));
     else
-        printf("x3media: usage: x3media audio FILE RATE CHANNELS | x3media seek FILE CLIPS | x3media stops FILE CYCLES\n");
+        printf("x3media: usage: x3media audio FILE RATE CHANNELS | x3media seek FILE CLIPS | x3media stops FILE CYCLES"
+               " | x3media endrace FILE CYCLES\n");
     printf("x3media: %s\n", result ? "FAILED" : "passed");
     return result;
 }
