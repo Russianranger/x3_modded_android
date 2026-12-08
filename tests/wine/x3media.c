@@ -130,6 +130,50 @@ static int test_audio(const WCHAR *file, DWORD rate, WORD channels)
     return total >= rate && peak > 1000 ? 0 : 1;
 }
 
+/* Run and stop one stream again and again, as X3 does with music and comms faces when it loads a
+ * save. The decoder between the splitter and amstream used to tear down its GStreamer transform
+ * while the splitter's thread could still call its Receive(): EnterCriticalSection(NULL) on that
+ * thread, a crash on the Thor (patch 0012). Reads a little each time so that samples are in
+ * flight, and stops after a varying delay. */
+static int test_stops(const WCHAR *file, int cycles)
+{
+    WAVEFORMATEX format = {WAVE_FORMAT_PCM, 2, 44100, 44100 * 4, 4, 16, 0};
+    IAudioStreamSample *sample;
+    IAudioMediaStream *audio;
+    IMediaStream *stream;
+    IAMMultiMediaStream *mms;
+    IAudioData *data;
+    int i, updates = 0;
+    HRESULT hr;
+
+    mms = create_stream(&mspid_primary_audio, &stream);
+    IMediaStream_QueryInterface(stream, &iid_audio_media_stream, (void **)&audio);
+    IAudioMediaStream_SetFormat(audio, &format);
+    if (FAILED(hr = IAMMultiMediaStream_OpenFile(mms, file, 0)))
+    {
+        printf("x3media: stops: open %ls: hr %#lx\n", file, hr);
+        return 1;
+    }
+    CoCreateInstance(&clsid_am_audio_data, NULL, CLSCTX_INPROC_SERVER, &iid_audio_data, (void **)&data);
+    IAudioData_SetBuffer(data, 4096, NULL, 0);
+    IAudioData_SetFormat(data, &format);
+    if (FAILED(hr = IAudioMediaStream_CreateSample(audio, data, 0, &sample)))
+    {
+        printf("x3media: stops: CreateSample hr %#lx\n", hr);
+        return 1;
+    }
+    for (i = 0; i < cycles; ++i)
+    {
+        IAMMultiMediaStream_SetState(mms, STREAMSTATE_RUN);
+        if (i % 3 != 2 && IAudioStreamSample_Update(sample, 0, NULL, NULL, 0) == S_OK)
+            ++updates;
+        Sleep(i % 5);
+        IAMMultiMediaStream_SetState(mms, STREAMSTATE_STOP);
+    }
+    printf("x3media: stops %ls: %d run/stop cycles, %d updates\n", file, cycles, updates);
+    return updates ? 0 : 1;
+}
+
 static int nearest_colour(int r, int g, int b)
 {
     int best = 0, best_distance = INT_MAX;
@@ -308,8 +352,10 @@ int wmain(int argc, WCHAR **argv)
         result = test_audio(argv[2], wcstoul(argv[3], NULL, 10), wcstoul(argv[4], NULL, 10));
     else if (argc == 4 && !wcscmp(argv[1], L"seek"))
         result = test_seek(argv[2], _wtoi(argv[3]));
+    else if (argc == 4 && !wcscmp(argv[1], L"stops"))
+        result = test_stops(argv[2], _wtoi(argv[3]));
     else
-        printf("x3media: usage: x3media audio FILE RATE CHANNELS | x3media seek FILE CLIPS\n");
+        printf("x3media: usage: x3media audio FILE RATE CHANNELS | x3media seek FILE CLIPS | x3media stops FILE CYCLES\n");
     printf("x3media: %s\n", result ? "FAILED" : "passed");
     return result;
 }

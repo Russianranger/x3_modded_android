@@ -146,6 +146,29 @@ PRESENT_PAUSE = 5.0        # seconds without a Vulkan present that count as a lo
 SPIN_SAMPLES = 6           # 10 s samples of a busy game main thread with no kernel work: stuck
 
 
+def dxvk_device_lost(log):
+    """DXVK's own log (X3AP_d3d9.log) after the GPU driver lost the device: nothing draws any more,
+    and the game sits frozen on its last frame (DXVK 2.7.1 after loading a save, 0.1.16)."""
+    if 'VK_ERROR_DEVICE_LOST' not in log: return None
+    version = (re.findall(r'DXVK: v(\d+\.\d+(?:\.\d+)?)', log) or ['?'])[-1]
+    return (f'The GPU driver lost the device under DXVK {version}, so the game cannot draw any more. '
+            'Choose DXVK 2.5.3 and launch again; export Logs to report it.')
+
+
+def experimental_dxvk_box64(request):
+    """Box64 settings for X3 while a DXVK other than 2.5.3 is chosen.
+
+    3.1.1 crashed in Turnip's vkCreateGraphicsPipelines (fourteenth Thor run) and 2.7.1 in its
+    vkCmdBindDescriptorSets, reading descriptor memory that was already unmapped, then lost the
+    device (0.1.16). Both ran with the fastest profile, where Box64 drops x86's memory ordering
+    (STRONGMEM=0); 2.5.3 copes with that, the newer DXVKs' lock-free descriptor and pipeline
+    code may not. So they run with strong memory ordering, and Box64 reports faults with both
+    backtraces."""
+    if request.get('renderer', 'turnip') != 'turnip' or request.get('dxvk_version', client_vulkan.DEFAULT_DXVK) == '2.5.3':
+        return {}
+    return {'BOX64_SHOWSEGV': '1', 'BOX64_SHOWBT': '1', 'BOX64_DYNAREC_STRONGMEM': '1'}
+
+
 def box64_rc(game, profile=DEFAULT_CPU_PROFILE, extra=None):
     """Box64 rc text: real CPU count for Wine, the chosen profile for the game's process."""
     game = re.sub(r'[^A-Za-z0-9._-]', '', game) or 'X3AP.exe'
@@ -789,11 +812,7 @@ class Supervisor:
     def configure_cpu(self):
         # Box64's stock [wine] section forces 64 CPUs; a private rc file keeps the real count.
         profile = self.request.get('cpu_profile', DEFAULT_CPU_PROFILE)
-        # DXVK 3.1.1 crashed the fourteenth Thor run inside vkCreateGraphicsPipelines, with no
-        # trace of where. While it is chosen, Box64 reports the fault and both backtraces.
-        extra = ({'BOX64_SHOWSEGV': '1', 'BOX64_SHOWBT': '1'}
-                 if self.request.get('renderer', 'turnip') == 'turnip'
-                 and self.request.get('dxvk_version', client_vulkan.DEFAULT_DXVK) != '2.5.3' else {})
+        extra = experimental_dxvk_box64(self.request)
         (SESSION / 'box64.rc').write_text(box64_rc(self.game_name, profile, extra))
         self.status['game_box64'] = {**CPU_PROFILES[profile], **extra}
         try: affinity = sorted(os.sched_getaffinity(0))
@@ -1012,6 +1031,14 @@ class Supervisor:
                 sample = self.sample_threads(launcher.pid)
                 self.read_pin_report()
                 self.watch_spin(sample, interval)
+                for dxvk_log in LOGS.glob('*_d3d9.log'):
+                    try:
+                        if dxvk_log.stat().st_mtime < self.status['started_at']: continue
+                        with dxvk_log.open('rb') as source:
+                            source.seek(max(0, dxvk_log.stat().st_size - 65536))
+                            lost = dxvk_device_lost(source.read().decode(errors='replace'))
+                    except OSError: continue
+                    if lost: raise RuntimeError(lost)
                 profile = self.profile.report()
                 if profile: self.status['main_thread_profile'] = profile
                 if time.monotonic() - getattr(self, 'last_dynacache', 0) >= 60:

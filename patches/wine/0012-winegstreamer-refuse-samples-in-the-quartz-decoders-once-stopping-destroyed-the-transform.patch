@@ -1,0 +1,34 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] winegstreamer: Refuse samples in the quartz decoders once stopping has destroyed the transform.
+
+filter_Stop() calls transform_cleanup_stream(), which destroys the wg_transform and the sample
+queue under the stream lock, and sets State_Stopped only afterwards. The graph stops filters
+downstream first, so the splitter's streaming thread is still delivering: when it takes the
+stream lock in that window, transform_sink_receive() sees a running filter and pushes into a
+NULL sample queue, EnterCriticalSection(NULL) in wg_sample_queue_begin_append().
+
+X3 hit this on the Thor when loading a save stopped the menu music ("unhandled page fault on
+read access to 00000014"), and the faces seek scenario hit it about one run in fourteen.
+x3media's new "stops" scenario, 100 run/stop cycles of an MP3 through amstream, crashed in about
+half its runs before this and in none of 300 cycles after.
+---
+ dlls/winegstreamer/quartz_transform.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/winegstreamer/quartz_transform.c b/dlls/winegstreamer/quartz_transform.c
+index 1c45f10..aa54309 100644
+--- a/dlls/winegstreamer/quartz_transform.c
++++ b/dlls/winegstreamer/quartz_transform.c
+@@ -332,6 +332,12 @@ static HRESULT WINAPI transform_sink_receive(struct strmbase_sink *pin, IMediaSa
+     if (filter->sink.flushing)
+         return S_FALSE;
+ 
++    /* filter_Stop() runs transform_cleanup_stream(), which destroys these under the stream lock
++     * we hold, and only then sets State_Stopped. An upstream thread that gets the lock in between
++     * finds the filter still running and would push into a NULL sample queue. */
++    if (!filter->transform || !filter->sample_queue)
++        return VFW_E_WRONG_STATE;
++
+     if (IMediaSample_IsSyncPoint(sample) == S_OK)
+     {
+         if (filter->need_sync_point)

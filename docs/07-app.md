@@ -113,7 +113,11 @@ PRoot rootfs (TRASC client runtime)
    - The in-game status line shows **last load N s**: the last stretch without a frame, taken from
      Wine's present trace. It's the number to compare between profiles.
    - **DXVK** (0.1.13): **2.5.3** (default again since 0.1.14), **2.7.1** (experiment, 0.1.16)
-     or **3.1.1** (experiment). 2.7.1 has DXVK's rewritten descriptor handling and newer D3D9
+     or **3.1.1** (experiment). On the Thor, 2.7.1 crashed in Turnip's `vkCmdBindDescriptorSets`
+     (reading descriptor memory already unmapped) and lost the GPU device after loading a save;
+     3.1.1 crashed in `vkCreateGraphicsPipelines`. Both ran with the fastest CPU profile, which
+     drops x86 memory ordering, so since 0.1.17 they run with `BOX64_DYNAREC_STRONGMEM=1`, and a
+     lost device ends the session with a message instead of a frozen picture. 2.7.1 has DXVK's rewritten descriptor handling and newer D3D9
      paths, needs `VK_KHR_maintenance5` (Turnip 26 has it), and no longer has the state cache
      that lets 2.5.3 rebuild its pipelines at start, so expect more stutter in its first minutes. DXVK 3
      spends less CPU per Direct3D 9 call, and on the Thor that CPU time is X3's main thread. But
@@ -244,6 +248,14 @@ holds fixes and savings for all three, found on the Thor:
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0012, winegstreamer:** the MPEG audio, MP3 and MPEG video decoders crashed when stopped
+  while the splitter was still delivering. `filter_Stop()` destroys the decoder's GStreamer
+  transform and sample queue under the stream lock and only then marks the filter stopped; the
+  splitter's thread could take the lock in between and push into a NULL queue
+  (`EnterCriticalSection(NULL)`, "unhandled page fault on read access to 00000014"). X3 hit it
+  on the Thor when loading a save stopped the menu music. The decoders now refuse samples once
+  the transform is gone. x3media's `stops` scenario (300 run/stop cycles of each MP3) crashed in
+  about half its runs of 100 cycles before, and never after.
 - **0011, dsound:** X3 plays its sounds from 44.1 kHz buffers into a 48 kHz device, and
   DirectSound resamples every voice with a 7907-point FIR: about 66 taps per output sample and
   channel, with two 64-bit divisions per sample. On the Thor that runs as emulated x86 and the
@@ -889,3 +901,13 @@ before: 146 s, median 32).
   DLL's CPU time in CI. amstream and winegstreamer stay as built for the Thor runs: built with
   SSE2, the untimed-movie seek scenario hung in CI.
 - DXVK 2.7.1 as a third choice (pinned upstream release, checked against its hash).
+
+**Changes in 0.1.17:**
+
+- Patch 0012 fixes the crash when loading a save (the same crash that sometimes ended the
+  faces seek scenario): winegstreamer's decoders no longer take samples after stopping has
+  destroyed their transform. CI runs 300 run/stop cycles of each MP3 through amstream.
+- DXVK 2.7.1 and 3.1.1 run X3 with Box64's strict memory ordering, and DXVK reporting
+  `VK_ERROR_DEVICE_LOST` ends the session with advice instead of a frozen game.
+- The DLL tests no longer hang on a crash (winedbg prints its backtrace without a dialog) and
+  report a hung scenario as failed instead of aborting the run.

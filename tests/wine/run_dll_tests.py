@@ -47,6 +47,11 @@ SCENARIOS = [
     ("comms faces (seeking in one MPEG-1 movie)", ["seek", "faces-clips.mpg", "8"], "fail"),
     ("comms faces in a movie without time stamps, as X3's is", ["seek", "faces-clips-untimed.mpg", "8"], "fail"),
     ("comms faces when the demuxer's seeks land seconds off, as in X3's movie", ["seek", "faces-clips-skewed.mpg", "8"], "fail"),
+    # Patch 0012: the decoders crashed when stopped while the splitter still delivered (a save
+    # load on the Thor). Racy, so stock crashes in about half the runs: a "fail" there is likely,
+    # not certain.
+    ("sector music stopped and started 300 times", ["stops", "music-44k.mp3", "300"], "fail"),
+    ("menu music stopped and started 300 times", ["stops", "music-48k.mp3", "300"], "fail"),
 ]
 
 
@@ -65,6 +70,9 @@ def new_prefix(device_like=False):
         # disabled, so its DirectShow filters were never registered (seventh Thor run).
         env["WINEDLLOVERRIDES"] = "winegstreamer=;mscoree,mshtml="
     subprocess.run([str(wine), "wineboot", "-i"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+    # A crash prints winedbg's backtrace and ends, instead of waiting on a crash dialog until the timeout.
+    subprocess.run([str(wine), "reg", "add", r"HKCU\Software\Wine\WineDbg", "/v", "ShowCrashDialog", "/t", "REG_DWORD",
+                    "/d", "0", "/f"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
     subprocess.run([str(root / "bin" / "wineserver"), "-w"], env=env, timeout=120)
     return prefix
 
@@ -121,12 +129,21 @@ def run_scenarios(label):
         if fixture.is_file(): shutil.copy2(fixture, drive / fixture.name)
     results = {}
     for name, arguments, _ in SCENARIOS:
-        result = subprocess.run([str(wine), str(dlls / "x3media.exe"), *arguments], env=wine_env(prefix),
-                                cwd=drive, capture_output=True, text=True, errors="replace", timeout=300)
+        try:
+            result = subprocess.run([str(wine), str(dlls / "x3media.exe"), *arguments], env=wine_env(prefix),
+                                    cwd=drive, capture_output=True, text=True, errors="replace", timeout=300)
+        except subprocess.TimeoutExpired as timeout:   # a hang fails the scenario, not the whole run
+            subprocess.run([str(root / "bin" / "wineserver"), "-k"], env=wine_env(prefix), timeout=60)
+            out = timeout.stdout.decode(errors="replace") if isinstance(timeout.stdout, bytes) else (timeout.stdout or "")
+            result = subprocess.CompletedProcess(timeout.cmd, 124, out, "")
         lines = [line for line in result.stdout.splitlines() if line.startswith("x3media:")]
+        crash = re.search(r"Unhandled (?:page fault|exception)[^\n]*", result.stdout + result.stderr)
+        if crash: lines.append("x3media: crash: " + crash[0])
+        trace = [line for line in result.stderr.splitlines() if re.match(r"(=>| +)\d+ 0x", line)]
+        lines += ["x3media: " + line.strip()[:200] for line in trace[:12]]
         results[name] = result.returncode == 0
         print(f"--- {label}: {name}: {'passed' if results[name] else 'FAILED (exit %d)' % result.returncode}")
-        print("\n".join(lines[-14:]))
+        print("\n".join(lines[-26:]))
         if not results[name] and label.startswith("patched"):
             # Once more with DirectShow and GStreamer traces, for the reason.
             env = dict(wine_env(prefix, "+quartz,+strmbase,+loaddll"), GST_DEBUG="2,WINE:4")

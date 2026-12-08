@@ -249,6 +249,22 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertIn("BOX64_DYNAREC_STRONGMEM=1\n", section)
         self.assertNotIn("SHOWSEGV", x3_runner.box64_rc("X3AP.exe", "fast"))
 
+    def test_a_lost_gpu_device_ends_the_session_with_advice(self):
+        log = ("info:  DXVK: v2.7.1\ninfo:  DXVK: Using 8 compiler threads\n"
+               "err:   DxvkSubmissionQueue: Command submission failed: VK_ERROR_DEVICE_LOST\n")
+        message = x3_runner.dxvk_device_lost(log)
+        self.assertIn("DXVK 2.7.1", message)
+        self.assertIn("2.5.3", message)
+        self.assertIsNone(x3_runner.dxvk_device_lost("info:  DXVK: v2.5.3\ninfo:  Presenter: Actual swapchain properties:\n"))
+
+    def test_newer_dxvk_runs_with_strong_memory_ordering(self):
+        self.assertEqual(x3_runner.experimental_dxvk_box64({"dxvk_version": "2.5.3"}), {})
+        extra = x3_runner.experimental_dxvk_box64({"dxvk_version": "2.7.1", "cpu_profile": "fastest"})
+        self.assertEqual(extra["BOX64_DYNAREC_STRONGMEM"], "1")
+        rc = x3_runner.box64_rc("X3AP.exe", "fastest", extra)
+        self.assertIn("BOX64_DYNAREC_STRONGMEM=1\n", rc)
+        self.assertNotIn("BOX64_DYNAREC_STRONGMEM=0", rc)
+
     def test_dxvk_versions_install_their_own_files_and_caches(self):
         import client_vulkan
         with tempfile.TemporaryDirectory() as folder:

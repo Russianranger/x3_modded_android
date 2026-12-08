@@ -108,8 +108,8 @@ public final class MainActivity extends Activity {
         LinearLayout graphics=card(options,"Graphics");
         label(graphics,"Renderer");renderer=spinner(graphics,Arrays.asList("Turnip + DXVK (Adreno GPU)","Software (WineD3D, slow)"));
         label(graphics,"Turnip driver");turnip=spinner(graphics,Arrays.asList("26.0.0","24.3.4"));
-        label(graphics,"DXVK. 2.5.3 is the default and keeps its pipeline cache between runs. 2.7.1 (experiment) has newer "
-            +"D3D9 code but no such cache, so expect more stutter the first minutes. 3.1.1 crashed X3 on the Thor and logs where");
+        label(graphics,"DXVK. 2.5.3 is the default and the one that works on the Thor. 2.7.1 and 3.1.1 (experiments) both crashed "
+            +"inside the Turnip driver; they now run with Box64's strict memory ordering, which costs CPU, and log where they fail");
         dxvk=spinner(graphics,Arrays.asList("2.5.3","2.7.1","3.1.1"));
         label(graphics,"GPU rendering mode (Turnip). Automatic picks per render pass; the other two force one way, for comparing frame rates");
         gpuMode=spinner(graphics,GPU_MODES);
