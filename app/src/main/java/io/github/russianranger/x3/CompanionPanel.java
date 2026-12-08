@@ -20,7 +20,8 @@ import java.nio.charset.StandardCharsets;
  *
  * 0.1.18: drawn as a ship console (ConsoleStyle). Each key is a console button in its group's
  * colour with its name, what it does, its group and the X3 key it sends; its light comes on
- * while it is held.
+ * while it is held. 0.1.19: an animated circuit board behind the keys, and a STATS key on the
+ * tab row that shows or hides the status readout (both also in Options > Second screen).
  */
 final class CompanionPanel extends LinearLayout {
     interface Host {
@@ -37,26 +38,35 @@ final class CompanionPanel extends LinearLayout {
     private final TextView stats;
     private final LinearLayout tabs;
     private final FrameLayout body;
+    private final View status;
+    private final ConsoleStyle.Backdrop backdrop;
+    private final android.content.SharedPreferences prefs;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private int page;
     private final Runnable tick=new Runnable(){@Override public void run(){stats.setText(host.panelStats());handler.postDelayed(this,1000);}};
 
     CompanionPanel(Context context,Host host){
         super(context);this.host=host;
-        setOrientation(VERTICAL);setBackground(new ConsoleStyle.Backdrop(context));setPadding(dp(8),dp(6),dp(8),dp(6));
+        prefs=context.getSharedPreferences("launch",Context.MODE_PRIVATE);
+        backdrop=new ConsoleStyle.Backdrop(context,prefs.getBoolean("panel_animation",true));
+        setOrientation(VERTICAL);setBackground(backdrop);setPadding(dp(8),dp(6),dp(8),dp(6));
         actions=asset(context,"controls/x3ap-keymap.json").optJSONObject("actions");
         JSONArray found=asset(context,"controls/second-screen.json").optJSONArray("pages");
         pages=found==null?new JSONArray():found;
 
-        LinearLayout status=new LinearLayout(context);status.setOrientation(VERTICAL);
-        status.setBackground(new ConsoleStyle.Plate(context,CYAN,10,true,false));status.setPadding(dp(14),dp(7),dp(26),dp(8));
-        status.addView(caption("SHIP STATUS",CYAN));
+        LinearLayout readout=new LinearLayout(context);readout.setOrientation(VERTICAL);
+        readout.setBackground(new ConsoleStyle.Plate(context,CYAN,10,true,false));readout.setPadding(dp(14),dp(7),dp(26),dp(8));
+        readout.addView(caption("SHIP STATUS",CYAN));
         stats=new TextView(context);stats.setTextColor(0xffbfe8ff);stats.setTextSize(12);stats.setTypeface(Typeface.MONOSPACE);stats.setLineSpacing(0,1.05f);
-        status.addView(stats);
+        readout.addView(stats);
+        status=readout;status.setVisibility(prefs.getBoolean("panel_stats",true)?VISIBLE:GONE);
         addView(status,new LayoutParams(-1,-2));
 
+        // the page tabs scroll; the STATS key stays at the right end of the row
+        LinearLayout row=new LinearLayout(context);row.setOrientation(HORIZONTAL);row.setPadding(0,dp(4),0,dp(2));
         HorizontalScrollView strip=new HorizontalScrollView(context);strip.setHorizontalScrollBarEnabled(false);
-        tabs=new LinearLayout(context);tabs.setOrientation(HORIZONTAL);tabs.setPadding(0,dp(4),0,dp(2));strip.addView(tabs);addView(strip);
+        tabs=new LinearLayout(context);tabs.setOrientation(HORIZONTAL);strip.addView(tabs);
+        row.addView(strip,new LayoutParams(0,dp(42),1));addView(row);
         body=new FrameLayout(context);addView(body,new LayoutParams(-1,0,1));
         for(int i=0;i<pages.length();i++){
             final int index=i;
@@ -67,12 +77,28 @@ final class CompanionPanel extends LinearLayout {
             tab.setOnClickListener(v->{v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);show(index);});
             LayoutParams p=new LayoutParams(-2,dp(42));p.rightMargin=dp(2);tabs.addView(tab,p);
         }
+        // STATS: show or hide the status readout; remembered for the next launch
+        TextView toggle=new TextView(context);toggle.setText("STATS");toggle.setTextSize(13);toggle.setTypeface(Typeface.DEFAULT_BOLD);
+        toggle.setLetterSpacing(0.08f);toggle.setGravity(Gravity.CENTER);toggle.setPadding(dp(16),0,dp(16),0);toggle.setClickable(true);
+        ConsoleStyle.Plate toggleBackground=new ConsoleStyle.Plate(context,AMBER,8,true,false);toggle.setBackground(toggleBackground);
+        toggleBackground.setLit(status.getVisibility()==VISIBLE);toggle.setTextColor(status.getVisibility()==VISIBLE?TEXT:MUTED);
+        toggle.setOnClickListener(v->{
+            boolean show=status.getVisibility()!=VISIBLE;
+            status.setVisibility(show?VISIBLE:GONE);toggleBackground.setLit(show);toggle.setTextColor(show?TEXT:MUTED);
+            prefs.edit().putBoolean("panel_stats",show).apply();v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        });
+        LayoutParams tp=new LayoutParams(-2,dp(42));tp.leftMargin=dp(6);row.addView(toggle,tp);
         if(pages.length()==0){TextView none=new TextView(context);none.setText("Panel data missing from this build.");none.setTextColor(MUTED);body.addView(none);}
         else show(0);
     }
 
-    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();handler.post(tick);}
-    @Override protected void onDetachedFromWindow(){handler.removeCallbacks(tick);super.onDetachedFromWindow();}
+    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();handler.post(tick);backdrop.start();}
+    @Override protected void onDetachedFromWindow(){handler.removeCallbacks(tick);backdrop.stop();super.onDetachedFromWindow();}
+    @Override protected void onVisibilityChanged(View changed,int visibility){
+        super.onVisibilityChanged(changed,visibility);
+        if(backdrop==null)return;
+        if(visibility==VISIBLE&&isAttachedToWindow())backdrop.start();else backdrop.stop();
+    }
 
     /** A page's colour: its first key's group, so the Fleet tab is green and so on. */
     private int pageAccent(int index){
@@ -152,7 +178,7 @@ final class CompanionPanel extends LinearLayout {
                 }
             });
             GridLayout.LayoutParams p=new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED,1f),GridLayout.spec(GridLayout.UNDEFINED,1f));
-            p.width=0;p.height=dp(92);p.setMargins(dp(2),dp(2),dp(2),dp(2));grid.addView(key,p);
+            p.width=0;p.height=dp(92);p.setMargins(dp(4),dp(4),dp(4),dp(4));grid.addView(key,p);
         }
         ScrollView scroll=new ScrollView(getContext());scroll.setVerticalScrollBarEnabled(false);scroll.addView(grid);return scroll;
     }

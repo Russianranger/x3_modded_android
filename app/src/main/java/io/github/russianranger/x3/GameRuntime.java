@@ -87,7 +87,8 @@ final class GameRuntime {
         try(InputStream in=context.getAssets().open(asset);OutputStream out=new FileOutputStream(target)){byte[] b=new byte[1024*1024];int n;while((n=in.read(b))>0)out.write(b,0,n);}
     }
 
-    static String box64Build(JSONObject options){return "next".equals(options.optString("box64_build"))?"box64-next":"box64";}
+    /** box64-next (December 2026, default since 0.1.19) unless the launcher asks for TRASC's pinned build. */
+    static String box64Build(JSONObject options){return "pinned".equals(options.optString("box64_build","next"))?"box64":"box64-next";}
     synchronized JSONObject start(JSONObject options)throws Exception {
         if(busy)throw new IOException("Another operation is running");
         if(alive())throw new IOException("The game is already running. Show it, or stop it first.");
@@ -129,8 +130,8 @@ final class GameRuntime {
             if(!proot.canExecute())throw new IOException("This APK is missing its ARM64 runtime launcher");
             List<String> command=new ArrayList<>(Arrays.asList(proot.getPath(),"--kill-on-exit","--sysvipc","-0","-r",root.getPath(),
                 "-b",new File(paths.backend,"wineserver").getPath()+":/opt/wine/bin/wineserver",
-                // Patched build of the runtime's own Box64 commit, or of a newer one (Options > CPU
-                // emulation, experiment). patches/box64; the runner verifies the hash of the one bound.
+                // Patched Box64: a December 2026 upstream commit (default since 0.1.19), or the runtime's
+                // own pinned commit (Options > CPU emulation). patches/box64; the runner verifies the one bound.
                 "-b",new File(paths.backend,box64Build(options)).getPath()+":/usr/local/bin/box64",
                 // Patched Wine 10.0 builtins (patches/wine): comms video and audio formats in amstream,
                 // seeking in winegstreamer's DirectShow decoders, DirectSound's cheaper resampler.

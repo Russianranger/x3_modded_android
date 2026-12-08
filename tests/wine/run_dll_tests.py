@@ -32,8 +32,11 @@ SUITES = {
     "dsound": ("dsound_test.exe", ["dsound", "dsound8", "ds3d", "ds3d8", "propset"], False),
 }
 # dstest tones (buffer rate:tone Hz) and the load for the CPU comparison: X3's 44.1 kHz voices
-TONES = ["44100:1000", "44100:5000", "44100:10000", "44100:15000", "22050:5000"]
-LOAD = ["44100:440:2", "44100:1000:2", "44100:3000", "44100:250:2", "44100:700", "44100:2000:2", "22050:500", "44100:6000:2"]
+# X3's own mix (0.1.18's mixer summary): mono 16-bit voices pitched from 34 to 61 kHz, 44.1 kHz music
+TONES = ["44100:1000", "44100:5000", "44100:10000", "44100:15000", "22050:5000", "61272:10000", "60000:15000"]
+LOAD = ["61272:300", "42830:500", "37227:700", "60061:900", "44100:1000:2", "46242:400", "44100:600", "44100:3000"]
+# a 27 kHz tone in a 60 kHz buffer lies above the 48 kHz device's Nyquist frequency: it must not fold back
+ALIAS = "60000:27000"
 SINK = pathlib.Path(tempfile.mkdtemp(prefix="alsa-"))
 (SINK / ".asoundrc").write_text(
     'pcm.!default { type plug slave { pcm "capture" format S16_LE rate 48000 channels 2 } }\n'
@@ -185,6 +188,15 @@ def run_dstest(prefix, mode, seconds, specs):
     return (float(cpu[1]) if cpu else None), result.stdout.strip()
 
 
+def residue_db(path):
+    """Level of what came out, in dB below the test tone's own level (12000 of 32768)."""
+    data = path.read_bytes()
+    samples = array.array("h"); samples.frombytes(data[: len(data) // 4 * 4])
+    left = samples[0::2][24000:72000]
+    rms = math.sqrt(sum(v * v for v in left) / max(1, len(left)))
+    return 20 * math.log10(max(rms, 1e-3) / (12000 / math.sqrt(2)))
+
+
 def run_resampler(label, mode):
     prefix = new_prefix()
     snrs = {}
@@ -192,6 +204,8 @@ def run_resampler(label, mode):
         run_dstest(prefix, mode, 2, [spec])
         out = SINK / "out.raw"
         snrs[spec] = tone_snr(out, int(spec.split(":")[1])) if out.is_file() else None
+    run_dstest(prefix, mode, 2, [ALIAS])
+    snrs[ALIAS] = residue_db(SINK / "out.raw") if (SINK / "out.raw").is_file() else None
     cpus = [run_dstest(prefix, mode, 5, LOAD)[0] for _ in range(2)]
     finish(prefix)
     cpu = min((c for c in cpus if c is not None), default=None)
@@ -241,6 +255,9 @@ try:
         install(True)
         patched_snr, patched_cpu = run_resampler("patched", "sinc")
         fir_snr, _ = run_resampler("patched, WINEDSOUNDRESAMPLER=fir", "fir")
+        if patched_snr[ALIAS] is None or patched_snr[ALIAS] > -60:
+            ok = False
+            print(f"dstest: {ALIAS}: what lies above the device's Nyquist frequency folds back ({patched_snr[ALIAS]} dB)")
         for spec in TONES:
             if patched_snr[spec] is None or patched_snr[spec] < 60:
                 ok = False

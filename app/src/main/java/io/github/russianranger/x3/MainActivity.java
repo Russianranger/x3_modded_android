@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     static final List<String> HUD_MODES=Arrays.asList("Off","FPS","Full"),OVERLAY_MODES=Arrays.asList("Off","FPS","Detailed"),
         GPU_MODES=Arrays.asList("Automatic","System memory","Tile memory (GMEM)"),
         RESAMPLERS=Arrays.asList("Efficient (16-tap)","Wine (66-tap)"),
-        BOX64_BUILDS=Arrays.asList("0.4.4 (TRASC's)","December 2026 (experiment)");
+        BOX64_BUILDS=Arrays.asList("December 2026","0.4.4 (TRASC's)");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private AppPaths paths;
@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private TextView statusView,runtimeView,gameView,readinessView,summaryView;
     private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode,resampler,box64;
     private EditText arguments;
-    private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints;
+    private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints,panelStats,panelAnimation;
     private Button mediaButton,playButton,stopButton,setupShortcut,cancel;private JSONObject mediaManifest;
     private final List<Button> tabButtons=new ArrayList<>();
     private final List<ScrollView> pages=new ArrayList<>();
@@ -105,7 +105,10 @@ public final class MainActivity extends Activity {
         LinearLayout screen2=card(options,"Second screen (AYN Thor)");
         secondScreen=check(screen2,"Companion panel on the second screen: X3 hotkeys, a touchpad for the mouse and live stats",prefs.getBoolean("second_screen",false));
         text(screen2,"Uses the Thor's lower screen while X3 runs on the top one, and can be switched in game from the game menu. "
-            +"Without a second screen nothing changes. A map view is planned.",MUTED,12);
+            +"Without a second screen nothing changes.",MUTED,12);
+        panelStats=check(screen2,"CPU and GPU stats at the top of the panel (its STATS key switches them too)",prefs.getBoolean("panel_stats",true));
+        panelAnimation=check(screen2,"Animated circuit-board background (redraws up to 20 times a second while the panel shows)",
+            prefs.getBoolean("panel_animation",true));
         LinearLayout graphics=card(options,"Graphics");
         label(graphics,"Renderer");renderer=spinner(graphics,Arrays.asList("Turnip + DXVK (Adreno GPU)","Software (WineD3D, slow)"));
         label(graphics,"Turnip driver");turnip=spinner(graphics,Arrays.asList("26.0.0","24.3.4"));
@@ -115,11 +118,10 @@ public final class MainActivity extends Activity {
         label(graphics,"GPU rendering mode (Turnip). Automatic picks per render pass; the other two force one way, for comparing frame rates");
         gpuMode=spinner(graphics,GPU_MODES);
         LinearLayout cpuCard=card(options,"CPU emulation");
-        label(cpuCard,"fast is the default. fastest drops x86 memory ordering (back to fast if X3 hangs); lean (experiment) is fastest "
-            +"that also skips flag checks at calls and returns; balanced and accurate are slower and safer");
-        cpu=spinner(cpuCard,Arrays.asList("fast","fastest","lean","balanced","accurate"));
-        label(cpuCard,"Box64 build. 0.4.4 is TRASC's, the one tested so far; December 2026 (experiment) is upstream four months on, "
-            +"with the same X3 fix. The first launch on either rebuilds its translated-code cache, so it loads slower");
+        label(cpuCard,"fast is the default. fastest drops x86 memory ordering (back to fast if X3 hangs); balanced and accurate are slower and safer");
+        cpu=spinner(cpuCard,Arrays.asList("fast","fastest","balanced","accurate"));
+        label(cpuCard,"Box64 build. December 2026 (default) is upstream with the same X3 fix: 44 fps against 38 in the Thor test. "
+            +"0.4.4 is TRASC's, the fallback. Each keeps its own translated-code cache, so the first launch on a switch loads slower");
         box64=spinner(cpuCard,BOX64_BUILDS);
         LinearLayout power=card(options,"Power and clocks");
         text(power,"CPU and GPU limits stay as your power mode or governor settings (ClusterTune and the like) set them. "
@@ -174,16 +176,16 @@ public final class MainActivity extends Activity {
 
         select(resolution,prefs.getString("resolution","1280x720"));select(renderer,prefs.getString("renderer_label","Turnip + DXVK (Adreno GPU)"));
         select(turnip,prefs.getString("turnip_driver","26.0.0"));select(dxvk,prefs.getString("dxvk_version_v2","2.5.3"));
-        select(fps,prefs.getString("display_fps","60"));select(presentation,prefs.getString("presentation","Native surface"));select(cpu,prefs.getString("cpu_profile_v3","fast"));
+        select(fps,prefs.getString("display_fps","60"));select(presentation,prefs.getString("presentation","Native surface"));select(cpu,prefs.getString("cpu_profile_v3","fast").replace("lean","fastest"));   // lean (0.1.18) hung X3: fastest is the nearest
         select(perfOverlay,prefs.getString("perf_overlay","FPS"));select(dxvkHud,prefs.getString("dxvk_hud_mode","Off"));select(gpuMode,prefs.getString("gpu_mode","Automatic"));
         select(resampler,prefs.getString("audio_resampler","Efficient (16-tap)"));
-        select(box64,prefs.getString("box64_build","0.4.4 (TRASC's)"));
+        select(box64,prefs.getString("box64_build_v2","December 2026"));
         AdapterView.OnItemSelectedListener changed=new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int position,long id){saveOptions();refresh();}
             public void onNothingSelected(AdapterView<?> parent){}
         };
         for(Spinner s:new Spinner[]{resolution,renderer,turnip,dxvk,fps,presentation,cpu,perfOverlay,dxvkHud,gpuMode,resampler,box64})s.setOnItemSelectedListener(changed);
-        for(CheckBox c:new CheckBox[]{audio,secondScreen,passthrough,performanceHints})c.setOnCheckedChangeListener((b,on)->{saveOptions();refresh();});
+        for(CheckBox c:new CheckBox[]{audio,secondScreen,passthrough,performanceHints,panelStats,panelAnimation})c.setOnCheckedChangeListener((b,on)->{saveOptions();refresh();});
 
         setContentView(root);
         controller=new ControllerManager(this,paths.controllerProfile(),event->{});
@@ -192,7 +194,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("tab",tab);}
-    @Override protected void onResume(){super.onResume();refreshPrograms();handler.post(tick);}
+    @Override protected void onResume(){
+        super.onResume();refreshPrograms();handler.post(tick);
+        // the panel's STATS key may have changed this while the game ran
+        if(panelStats!=null)panelStats.setChecked(prefs.getBoolean("panel_stats",true));
+    }
     @Override protected void onPause(){handler.removeCallbacks(tick);saveOptions();super.onPause();}
     @Override protected void onDestroy(){if(controller!=null)controller.close();worker.shutdown();super.onDestroy();}
 
@@ -291,8 +297,9 @@ public final class MainActivity extends Activity {
             .putString("gpu_mode",String.valueOf(gpuMode.getSelectedItem())).putBoolean("second_screen",secondScreen.isChecked())
             .putBoolean("diagnostic_logging",diagnostics.isChecked()).putBoolean("sound_diagnostics",soundDiagnostics.isChecked())
             .putBoolean("controller_passthrough",passthrough.isChecked()).putBoolean("performance_hints",performanceHints.isChecked())
+            .putBoolean("panel_stats",panelStats.isChecked()).putBoolean("panel_animation",panelAnimation.isChecked())
             .putString("audio_resampler",String.valueOf(resampler.getSelectedItem()))
-            .putString("box64_build",String.valueOf(box64.getSelectedItem())).apply();
+            .putString("box64_build_v2",String.valueOf(box64.getSelectedItem())).apply();
     }
 
     private JSONObject importRecord() {

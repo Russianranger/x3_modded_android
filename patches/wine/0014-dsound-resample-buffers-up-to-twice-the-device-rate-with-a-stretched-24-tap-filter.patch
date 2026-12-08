@@ -1,0 +1,178 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] dsound: Resample buffers up to twice the device rate with a stretched 24-tap filter.
+
+The mixer summary from the Thor (patch 0013) shows what X3 plays: six or seven mono 16-bit
+voices whose rates it changes all the time, from 34 to 61 kHz, plus 44.1 kHz stereo music.
+Pitched above 48 kHz, a voice went through the FIR at 85 taps or more per output sample, and
+the mixer's busy share went from 4 % with none of them to 11 % with 1.7 on average.
+
+For buffers faster than the device rate by less than twice, use a 24-tap Kaiser-windowed sinc
+(cutoff 0.45, beta 7) stretched by the ratio, so its cutoff sits at 0.45 of the device rate:
+2 * ceil(12 * ratio) taps, coefficients looked up in a 256-phase table at the stretched distance
+and normalised to unity gain. Locally: tones 80-93 dB clean (FIR 85-111 dB); content above the
+device's Nyquist frequency that would fold back stays 78-100 dB down from 26 kHz up in a 61 kHz
+buffer; mixer CPU for an X3-like mix of seven voices 0.44-0.56 s against 0.94-0.98 s stock.
+WINEDSOUNDRESAMPLER=fir still restores the FIR everywhere.
+---
+ dlls/dsound/dsound_main.c |  3 +-
+ dlls/dsound/mixer.c       | 95 +++++++++++++++++++++++++++++++++++----
+ 2 files changed, 88 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/dsound/dsound_main.c b/dlls/dsound/dsound_main.c
+index 040351a..23793b5 100644
+--- a/dlls/dsound/dsound_main.c
++++ b/dlls/dsound/dsound_main.c
+@@ -84,7 +84,8 @@ const WCHAR wine_vxd_drv[] = L"winemm.vxd";
+ /* All default settings, you most likely don't want to touch these, see wiki on UsefulRegistryKeys */
+ int ds_hel_buflen = 32768 * 2;
+ /* FALSE: buffers played slower than the device rate go through a 16-tap polyphase filter
+- * instead of the 7907-point FIR (about 66 taps per output sample and channel). */
++ * instead of the 7907-point FIR (about 66 taps per output sample and channel), and buffers up
++ * to twice as fast through a 24-tap one stretched by the ratio. */
+ BOOL ds_resampler_fir = FALSE;
+ 
+ /*
+diff --git a/dlls/dsound/mixer.c b/dlls/dsound/mixer.c
+index 7d639e8..2f12f38 100644
+--- a/dlls/dsound/mixer.c
++++ b/dlls/dsound/mixer.c
+@@ -387,6 +387,10 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
+ #define SINC_TAPS   16
+ #define SINC_PHASES 256
+ static float sinc_table[SINC_TAPS * SINC_PHASES + 1];
++/* Buffers faster than the device: a 24-tap kernel, stretched by the ratio. Its narrower
++ * transition keeps what folds back around the device's Nyquist frequency about 70 dB down. */
++#define DOWN_TAPS   24
++static float down_table[DOWN_TAPS * SINC_PHASES + 1];
+ 
+ static double bessel_i0(double x)
+ {
+@@ -400,23 +404,29 @@ static double bessel_i0(double x)
+     return sum;
+ }
+ 
+-static BOOL WINAPI init_sinc_table(INIT_ONCE *once, void *param, void **context)
++static void fill_kernel(float *table, int taps)
+ {
+     /* cutoff at 0.45 of the input rate; beta 7 puts the stop band about 70 dB down */
+-    const double cutoff = 0.45, beta = 7.0, half = SINC_TAPS / 2.0, pi = 3.14159265358979323846;
++    const double cutoff = 0.45, beta = 7.0, half = taps / 2.0, pi = 3.14159265358979323846;
+     double sums[SINC_PHASES] = {0};
+     int j;
+ 
+-    for (j = 0; j <= SINC_TAPS * SINC_PHASES; j++) {
++    for (j = 0; j <= taps * SINC_PHASES; j++) {
+         double x = (double)j / SINC_PHASES - half, r = x / half, v = 2 * cutoff;
+         if (x != 0.0) v = sin(2 * pi * cutoff * x) / (pi * x);
+         v *= r * r < 1.0 ? bessel_i0(beta * sqrt(1.0 - r * r)) / bessel_i0(beta) : 0.0;
+-        sinc_table[j] = v;
+-        if (j < SINC_TAPS * SINC_PHASES) sums[j % SINC_PHASES] += v;
++        table[j] = v;
++        if (j < taps * SINC_PHASES) sums[j % SINC_PHASES] += v;
+     }
+     /* unity gain at every phase */
+-    for (j = 0; j <= SINC_TAPS * SINC_PHASES; j++)
+-        sinc_table[j] /= sums[j % SINC_PHASES];
++    for (j = 0; j <= taps * SINC_PHASES; j++)
++        table[j] /= sums[j % SINC_PHASES];
++}
++
++static BOOL WINAPI init_sinc_table(INIT_ONCE *once, void *param, void **context)
++{
++    fill_kernel(sinc_table, SINC_TAPS);
++    fill_kernel(down_table, DOWN_TAPS);
+     return TRUE;
+ }
+ 
+@@ -466,6 +476,69 @@ static void cp_fields_sinc(IDirectSoundBufferImpl *dsb, UINT count, LONG64 freqA
+     }
+ }
+ 
++/* Taps for a buffer played faster than the device rate by up to twice: the 24-tap kernel
++ * stretched by the ratio, so its cutoff lands at 0.45 of the device rate. X3 pitches its engine
++ * sounds up to 61 kHz, which went through the FIR at 85 taps or more. */
++static UINT sinc_taps(const IDirectSoundBufferImpl *dsb)
++{
++    if (dsb->freqAdjustNum <= dsb->freqAdjustDen) return SINC_TAPS;
++    return 2 * (UINT)ceil(DOWN_TAPS / 2.0 * dsb->freqAdjustNum / dsb->freqAdjustDen);
++}
++
++static void cp_fields_sinc_down(IDirectSoundBufferImpl *dsb, UINT count, LONG64 freqAcc_start,
++        const float *intermediate, UINT required_input, UINT ostride)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    DWORD num = dsb->freqAdjustNum, den = dsb->freqAdjustDen;
++    UINT ipos = freqAcc_start / den, taps = sinc_taps(dsb), centre = taps / 2 - 1;
++    DWORD rem = freqAcc_start % den;
++    float inv_ratio = (float)den / num, coeff[2 * DOWN_TAPS];
++    BOOL fast = is_fast16(dsb), mono = dsb->mix_channels == 1;
++    float *out = dsb->device->tmp_buffer;
++    UINT i, channel, k;
++
++    InitOnceExecuteOnce(&once, init_sinc_table, NULL, NULL);
++
++    for (i = 0; i < count; ++i) {
++        float frac = (float)rem / den, total = 0.0f, norm;
++
++        /* tap k sits k - centre - frac input samples from the output's position: look the
++         * kernel up at that distance divided by the ratio */
++        for (k = 0; k < taps; k++) {
++            float u = ((float)k - centre - frac) * inv_ratio + DOWN_TAPS / 2.0f, j, mu;
++            UINT p;
++            if (u <= 0.0f || u >= DOWN_TAPS) {
++                coeff[k] = 0.0f;
++                continue;
++            }
++            j = u * SINC_PHASES;
++            p = (UINT)j;
++            mu = j - p;
++            coeff[k] = down_table[p] + (down_table[p + 1] - down_table[p]) * mu;
++            total += coeff[k];
++        }
++        norm = total != 0.0f ? 1.0f / total : 0.0f;
++        for (channel = 0; channel < dsb->mix_channels; channel++) {
++            const float *x = &intermediate[channel * required_input + ipos];
++            float sum = 0.0f;
++            for (k = 0; k < taps; k++)
++                sum += coeff[k] * x[k];
++            sum *= norm;
++            if (!fast)
++                dsb->put(dsb, i * ostride, channel, sum);
++            else if (mono)
++                out[2 * i] = out[2 * i + 1] = sum;
++            else
++                out[2 * i + channel] = sum;
++        }
++        rem += num;
++        while (rem >= den) {
++            rem -= den;
++            ipos++;
++        }
++    }
++}
++
+ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *freqAccNum)
+ {
+     UINT i, channel;
+@@ -479,8 +552,8 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
+     UINT channels = dsb->mix_channels;
+     UINT max_ipos = (freqAcc_start + count * dsb->freqAdjustNum) / dsb->freqAdjustDen;
+ 
+-    BOOL sinc = !ds_resampler_fir && dsb->freqAdjustNum < dsb->freqAdjustDen;
+-    UINT fir_cachesize = sinc ? SINC_TAPS : (fir_len + dsbfirstep - 2) / dsbfirstep;
++    BOOL sinc = !ds_resampler_fir && dsb->freqAdjustNum < 2 * dsb->freqAdjustDen;
++    UINT fir_cachesize = sinc ? sinc_taps(dsb) : (fir_len + dsbfirstep - 2) / dsbfirstep;
+     UINT required_input = max_ipos + fir_cachesize;
+     float *intermediate, *fir_copy, *itmp;
+ 
+@@ -530,6 +603,10 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
+                     dsb->buflen, dsb->sec_mixpos + i * istride, channel);
+     }
+ 
++    if (sinc && dsb->freqAdjustNum > dsb->freqAdjustDen) {
++        cp_fields_sinc_down(dsb, count, freqAcc_start, intermediate, required_input, ostride);
++        return max_ipos;
++    }
+     if (sinc) {
+         cp_fields_sinc(dsb, count, freqAcc_start, intermediate, required_input, ostride);
+         return max_ipos;

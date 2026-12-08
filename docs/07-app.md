@@ -89,6 +89,13 @@ PRoot rootfs (TRASC client runtime)
      console button in its group's colour (navigation cyan, targeting red, weapons orange, fleet
      green, information blue, views violet, interface amber) with its name, what it does, its
      group and the X3 key it sends; its light comes on and its outline glows while held.
+     Since 0.1.19 a circuit board lies behind the keys: traces, vias, chips and indicator
+     lights drawn once, with light pulses running along traces, a data bus streaming now and
+     then and lights that flash or breathe. It redraws at most 20 times a second and only
+     while the panel shows; **Animated circuit-board background** in Options turns it off.
+     The **STATS** key at the end of the tab row (or Options) shows or hides the status
+     readout. The game draws one picture, and its map replaces the cockpit view in it, so the
+     panel cannot show X3's live map; the Map page keeps the map keys.
    - **GPU rendering mode** (Options, Turnip only): Automatic, or Turnip forced to system
      memory or to tile memory (`TU_DEBUG=sysmem` / `gmem`), to compare frame rates when the GPU
      is the limit.
@@ -108,16 +115,18 @@ PRoot rootfs (TRASC client runtime)
        and direct call/return. Flag handling and code-change detection stay as in balanced. On
        the Thor, loads took 146 s against balanced's 183 s, and flight ran at 32 fps against 24.
      - **fastest** (experiment): fast without the x86 memory-ordering barriers.
-     - **lean** (experiment, 0.1.18): fastest, and Box64 assumes no call or return needs the
-       x86 flags (`BOX64_DYNAREC_SAFEFLAGS=0`): less work around every call. Compiled code never
-       passes flags across a call; hand-written code that did would misbehave.
+     - **lean** (0.1.18 only): fastest with `BOX64_DYNAREC_SAFEFLAGS=0`. On the Thor X3's main
+       thread then spun at 100 % without a system call after the launch window; removed in
+       0.1.19 (a saved choice becomes fastest).
      - **balanced**: the settings the Thor runs up to 0.1.9 used.
      - **accurate**: balanced plus exact x87 and rounding.
 
-     **Box64 build** (0.1.18): **0.4.4** (TRASC's pinned commit `2f130fab`, the default) or
-     **December 2026** (experiment): upstream `76a690cf` of 3 December 2026, four months and
-     some 850 commits on, with the same X3 patch, built and tested the same way. Each keeps its
-     own translated-code cache, so the first launch on either loads slower.
+     **Box64 build** (0.1.18): **December 2026** (default since 0.1.19): upstream `76a690cf`
+     of 3 December 2026, four months and some 850 commits on, with the same X3 patch, built and
+     tested the same way; or **0.4.4**, TRASC's pinned commit `2f130fab`, as the fallback. On the
+     Thor (DXVK 2.5.3, fastest) the December build ran at a median 44 fps after loading against
+     38, its slowest tenth at 28 against 20. Each keeps its own translated-code cache, so the
+     first launch after switching loads slower.
 
      If X3 hangs on fastest, go back to fast; on fast, to balanced. The runner warns when X3's main thread
      has used a full core for a minute without any system call or page fault, which is what the
@@ -260,6 +269,14 @@ holds fixes and savings for all three, found on the Thor:
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0014, dsound:** the 0.1.18 mixer summary showed what X3 plays: six or seven mono 16-bit
+  voices whose rates it changes all the time, 34 to 61 kHz, plus 44.1 kHz stereo music. Above
+  48 kHz a voice still went through the FIR at 85 taps or more, and the mixer's busy share rose
+  from 4 % to 11 % with 1.7 such voices. Buffers up to twice the device rate now use a 24-tap
+  kernel stretched by the ratio (cutoff at 0.45 of the device rate). Locally: tones 80-93 dB
+  clean, content that would fold back around 24 kHz 78-100 dB down, and an X3-like mix of seven
+  voices 0.44-0.56 s of mixer CPU against 0.94-0.98 s stock. CI adds pitched-up tones and a
+  fold-back check.
 - **0013, dsound:** after 0011 the mixer thread still took 11 % of a core in X3. Every sample
   went through two or three indirect calls (`dsb->get`, `dsb->put`, `put_aux`), which under
   Box64 cost more than the arithmetic. 16-bit PCM, mono or stereo, into the stereo device is now
@@ -943,3 +960,13 @@ before: 146 s, median 32).
   build** choice between TRASC's 0.4.4 and upstream of December 2026, both experiments for
   X3's main thread, the limit at about 38 fps.
 - DXVK's **Full** HUD adds draw calls, submissions and its worker thread's statistics.
+
+**Changes in 0.1.19:**
+
+- Second screen: an animated circuit board behind the console keys (pulses along traces, a data
+  bus, flashing and breathing lights; off in Options), the keys slightly translucent over it,
+  and a STATS key that shows or hides the status readout.
+- The December 2026 Box64 is the default (44 against 38 fps median in the Thor test); 0.4.4
+  stays as the fallback. The lean CPU profile is gone: it hung X3 after the launch window.
+- Patch 0014: DirectSound resamples X3's pitched-up voices (up to 61 kHz) with a stretched
+  24-tap filter instead of Wine's FIR, about half the mixer CPU for X3's mix.

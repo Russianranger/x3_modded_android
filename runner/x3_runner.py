@@ -140,10 +140,8 @@ CPU_PROFILES = {
     'fastest': {'BOX64_DYNAREC_BIGBLOCK': '3', 'BOX64_DYNAREC_CALLRET': '1', 'BOX64_DYNAREC_FORWARD': '1024',
                 'BOX64_DYNAREC_SAFEFLAGS': '1', 'BOX64_DYNAREC_STRONGMEM': '0'},
     'accurate': {'BOX64_DYNAREC_BIGBLOCK': '2', 'BOX64_DYNAREC_SAFEFLAGS': '1', 'BOX64_DYNAREC_STRONGMEM': '1'},
-    # 0.1.18 experiment: fastest, and Box64 assumes no CALL or RET needs the x86 flags (SAFEFLAGS=0).
-    # Compiled C and C++ never pass flags across a call; hand-written code that does would misbehave.
-    'lean': {'BOX64_DYNAREC_BIGBLOCK': '3', 'BOX64_DYNAREC_CALLRET': '1', 'BOX64_DYNAREC_FORWARD': '1024',
-             'BOX64_DYNAREC_SAFEFLAGS': '0', 'BOX64_DYNAREC_STRONGMEM': '0'},
+    # 0.1.18 had 'lean' (fastest with SAFEFLAGS=0): on the Thor X3's main thread then spun at 100 %
+    # without a system call right after the launch window. Removed in 0.1.19.
 }
 DEFAULT_CPU_PROFILE = 'fast'     # tenth Thor run: loads 146 s against 183 s, 32 fps against 24
 PRESENT_PAUSE = 5.0        # seconds without a Vulkan present that count as a loading pause
@@ -694,9 +692,11 @@ TURNIP_RENDERING = {'auto': '', 'sysmem': 'sysmem', 'gmem': 'gmem'}
 # Patch 0011: DirectSound resamples X3's 44.1 kHz buffers to the 48 kHz output with a 16-tap
 # polyphase filter ('sinc', about a third of the mixer's CPU time) or Wine's 66-tap FIR ('fir').
 AUDIO_RESAMPLERS = ('sinc', 'fir')
-# Box64 builds the app ships (GameRuntime binds the chosen one over /usr/local/bin/box64): TRASC's
-# pinned 0.4.4 commit, or a December 2026 upstream commit with the same patches (experiment).
-BOX64_BUILDS = {'pinned': 'box64-build.json', 'next': 'box64-next-build.json'}
+# Box64 builds the app ships (GameRuntime binds the chosen one over /usr/local/bin/box64): a December
+# 2026 upstream commit (default since 0.1.19: median 44 fps after loading against 38 on the Thor), or
+# TRASC's pinned 0.4.4 commit, both with patches/box64.
+BOX64_BUILDS = {'next': 'box64-next-build.json', 'pinned': 'box64-build.json'}
+DEFAULT_BOX64_BUILD = 'next'
 
 
 def validate_request(request, game=GAME):
@@ -714,7 +714,7 @@ def validate_request(request, game=GAME):
     if request.get('dxvk_hud', 'off') not in DXVK_HUD_MODES: raise ValueError('Invalid option: dxvk_hud')
     if request.get('turnip_rendering', 'auto') not in TURNIP_RENDERING: raise ValueError('Invalid option: turnip_rendering')
     if request.get('audio_resampler', 'sinc') not in AUDIO_RESAMPLERS: raise ValueError('Invalid option: audio_resampler')
-    if request.get('box64_build', 'pinned') not in BOX64_BUILDS: raise ValueError('Invalid option: box64_build')
+    if request.get('box64_build', DEFAULT_BOX64_BUILD) not in BOX64_BUILDS: raise ValueError('Invalid option: box64_build')
     arguments = request.get('arguments', [])
     if (not isinstance(arguments, list) or len(arguments) > 32
             or any(not isinstance(a, str) or len(a) > 512 or '\0' in a for a in arguments)):
@@ -820,7 +820,7 @@ class Supervisor:
     def configure_cpu(self):
         # Box64's stock [wine] section forces 64 CPUs; a private rc file keeps the real count.
         profile = self.request.get('cpu_profile', DEFAULT_CPU_PROFILE)
-        if self.request.get('box64_build', 'pinned') == 'next':
+        if self.request.get('box64_build', DEFAULT_BOX64_BUILD) == 'next':
             # Its translated-code cache would not match the pinned build's: keep the two apart, so
             # switching back and forth does not throw away either.
             self.env['BOX64_DYNACACHE_FOLDER'] = '/root/.cache/box64-next'
@@ -969,13 +969,13 @@ class Supervisor:
             if binary.is_symlink() or not binary.is_file() or hashlib.sha256(binary.read_bytes()).hexdigest() != patch['sha256']:
                 raise RuntimeError('Bundled Wine server failed verification; reinstall the APK')
             self.update(wineserver_patch=patch['patch'])
-        record = HERE / BOX64_BUILDS[self.request.get('box64_build', 'pinned')]
+        record = HERE / BOX64_BUILDS[self.request.get('box64_build', DEFAULT_BOX64_BUILD)]
         if record.is_file():
             build = json.loads(record.read_text())
             binary = Path(BOX64)
             if not binary.is_file() or hashlib.sha256(binary.read_bytes()).hexdigest() != build['sha256']:
                 raise RuntimeError('Bundled Box64 failed verification; reinstall the APK')
-            self.update(box64_build={'choice': self.request.get('box64_build', 'pinned'), 'commit': build['commit'],
+            self.update(box64_build={'choice': self.request.get('box64_build', DEFAULT_BOX64_BUILD), 'commit': build['commit'],
                                      'patches': [p['name'] for p in build['patches']]})
         if (HERE / 'wine-dlls.json').is_file():
             build = json.loads((HERE / 'wine-dlls.json').read_text())

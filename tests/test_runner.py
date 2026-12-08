@@ -257,11 +257,11 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertIn("2.5.3", message)
         self.assertIsNone(x3_runner.dxvk_device_lost("info:  DXVK: v2.5.3\ninfo:  Presenter: Actual swapchain properties:\n"))
 
-    def test_lean_profile_and_box64_builds(self):
-        rc = x3_runner.box64_rc("X3AP.exe", "lean")
-        self.assertIn("BOX64_DYNAREC_SAFEFLAGS=0\n", rc)
-        self.assertIn("BOX64_DYNAREC_STRONGMEM=0\n", rc)
-        self.assertEqual(x3_runner.BOX64_BUILDS, {"pinned": "box64-build.json", "next": "box64-next-build.json"})
+    def test_box64_builds_default_to_the_newer_one(self):
+        self.assertEqual(x3_runner.BOX64_BUILDS, {"next": "box64-next-build.json", "pinned": "box64-build.json"})
+        self.assertEqual(x3_runner.DEFAULT_BOX64_BUILD, "next")
+        # lean hung X3 on the Thor (0.1.18) and is gone
+        self.assertNotIn("lean", x3_runner.CPU_PROFILES)
 
     def test_newer_dxvk_runs_with_strong_memory_ordering(self):
         self.assertEqual(x3_runner.experimental_dxvk_box64({"dxvk_version": "2.5.3"}), {})
