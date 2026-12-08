@@ -1,0 +1,279 @@
+From: X3 Modded <noreply@github.com>
+Subject: [PATCH] dsound: Mix 16-bit buffers without per-sample indirect calls, and summarize the mixer on x3media.
+
+In X3 on the Thor, DirectSound's mixer thread still took 11 % of a core after the 16-tap
+resampler. Each sample read and written went through dsb->get and dsb->put (plus put_aux for
+mono into stereo): two or three indirect calls per sample and channel, which under Box64 cost
+more than the arithmetic around them.
+
+For 16-bit PCM, mono or stereo, into a stereo float device, read the buffer and write the
+temporary buffer directly, in the same-rate path and in the 16-tap path's input and output.
+The values are the same (the 16-bit scale is a power of two). Locally, ten such buffers: 0.25-0.29 s
+of mixer CPU against 0.38-0.43 s, with identical tone figures.
+
+With the x3media trace channel on, the mixer thread also logs every ten seconds how busy it
+was and what it mixed per period: buffers playing and audible, how many at the device rate,
+slower or faster, how many took the direct path, and the rate/bits/channels mix.
+---
+ dlls/dsound/mixer.c | 168 +++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 167 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/dsound/mixer.c b/dlls/dsound/mixer.c
+index 7998ae6..7d639e8 100644
+--- a/dlls/dsound/mixer.c
++++ b/dlls/dsound/mixer.c
+@@ -25,6 +25,9 @@
+ #include <assert.h>
+ #include <stdarg.h>
+ #include <math.h>	/* Insomnia - pow() function */
++#include <stddef.h>
++#include <stdio.h>
++#include <string.h>
+ 
+ #define COBJMACROS
+ 
+@@ -41,6 +44,7 @@
+ #include "fir.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dsound);
++WINE_DECLARE_DEBUG_CHANNEL(x3media);
+ 
+ void DSOUND_RecalcVolPan(PDSVOLUMEPAN volpan)
+ {
+@@ -285,6 +289,64 @@ static inline float get_current_sample(const IDirectSoundBufferImpl *dsb,
+     return dsb->get(dsb, buffer + (mixpos % buflen), channel);
+ }
+ 
++/* 16-bit PCM, mono or stereo, into a stereo float device: X3's voices, and most games'. Such
++ * buffers are read and written directly instead of through two or three indirect calls per
++ * sample, which under Box64 cost more than the arithmetic. The results are the same. */
++static BOOL is_fast16(const IDirectSoundBufferImpl *dsb)
++{
++    return dsb->get == getbpp[1] && dsb->pwfx->nChannels <= 2 && dsb->device->pwfx->nChannels == 2
++            && dsb->put_aux == putieee32 && (dsb->put == putieee32 || dsb->put == put_mono2stereo);
++}
++
++/* count frames from byte offset pos (below buflen) into interleaved stereo floats */
++static void copy16_interleaved(const IDirectSoundBufferImpl *dsb, float *out, UINT count, DWORD pos)
++{
++    const BYTE *base = dsb->buffer->memory;
++    DWORD buflen = dsb->buflen, istride = dsb->pwfx->nBlockAlign;
++    BOOL looping = !!(dsb->playflags & DSBPLAY_LOOPING), mono = dsb->pwfx->nChannels == 1;
++    const float scale = 1.0f / 0x8000;
++    UINT i;
++
++    for (i = 0; i < count; ++i, pos += istride) {
++        const SHORT *sample;
++        if (pos >= buflen) {
++            if (!looping) {
++                out[2 * i] = out[2 * i + 1] = 0.0f;
++                continue;
++            }
++            pos -= buflen;
++        }
++        sample = (const SHORT *)(base + pos);
++        out[2 * i] = sample[0] * scale;
++        out[2 * i + 1] = mono ? out[2 * i] : sample[1] * scale;
++    }
++}
++
++/* frames first..last-1 from byte offset pos (below buflen) into one plane per mixed channel */
++static void copy16_planar(const IDirectSoundBufferImpl *dsb, float *out, UINT plane, UINT first, UINT last, DWORD pos)
++{
++    const BYTE *base = dsb->buffer->memory;
++    DWORD buflen = dsb->buflen, istride = dsb->pwfx->nBlockAlign;
++    BOOL looping = !!(dsb->playflags & DSBPLAY_LOOPING), mono = dsb->mix_channels == 1;
++    const float scale = 1.0f / 0x8000;
++    UINT i;
++
++    for (i = first; i < last; ++i, pos += istride) {
++        const SHORT *sample;
++        if (pos >= buflen) {
++            if (!looping) {
++                out[i] = 0.0f;
++                if (!mono) out[plane + i] = 0.0f;
++                continue;
++            }
++            pos -= buflen;
++        }
++        sample = (const SHORT *)(base + pos);
++        out[i] = sample[0] * scale;
++        if (!mono) out[plane + i] = sample[1] * scale;
++    }
++}
++
+ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
+ {
+     UINT istride = dsb->pwfx->nBlockAlign;
+@@ -305,6 +367,11 @@ static UINT cp_fields_noresample(IDirectSoundBufferImpl *dsb, UINT count)
+             dsb->put(dsb, i * ostride, channel, get_current_sample(dsb, dsb->committedbuff,
+                 dsb->writelead, dsb->committed_mixpos + i * istride, channel));
+ 
++    if (is_fast16(dsb)) {
++        copy16_interleaved(dsb, dsb->device->tmp_buffer + 2 * i, count - i, dsb->sec_mixpos + i * istride);
++        return count;
++    }
++
+     for (; i < count; i++)
+         for (channel = 0; channel < dsb->mix_channels; channel++)
+             dsb->put(dsb, i * ostride, channel, get_current_sample(dsb, dsb->buffer->memory,
+@@ -361,6 +428,8 @@ static void cp_fields_sinc(IDirectSoundBufferImpl *dsb, UINT count, LONG64 freqA
+     UINT ipos = freqAcc_start / den;
+     DWORD rem = freqAcc_start % den;
+     float scale = (float)SINC_PHASES / den, coeff[SINC_TAPS];
++    BOOL fast = is_fast16(dsb), mono = dsb->mix_channels == 1;
++    float *out = dsb->device->tmp_buffer;
+     UINT i, channel;
+     int k;
+ 
+@@ -382,7 +451,12 @@ static void cp_fields_sinc(IDirectSoundBufferImpl *dsb, UINT count, LONG64 freqA
+             float sum = 0.0f;
+             for (k = 0; k < SINC_TAPS; k++)
+                 sum += coeff[k] * x[k];
+-            dsb->put(dsb, i * ostride, channel, sum);
++            if (!fast)
++                dsb->put(dsb, i * ostride, channel, sum);
++            else if (mono)
++                out[2 * i] = out[2 * i + 1] = sum;
++            else
++                out[2 * i + channel] = sum;
+         }
+         rem += num;
+         while (rem >= den) {
+@@ -444,6 +518,13 @@ static UINT cp_fields_resample(IDirectSoundBufferImpl *dsb, UINT count, LONG64 *
+         for (i = 0; i < committed_samples; i++)
+             *(itmp++) = get_current_sample(dsb, dsb->committedbuff,
+                 dsb->writelead, dsb->committed_mixpos + i * istride, channel);
++        if (is_fast16(dsb)) {
++            if (channel == 0)
++                copy16_planar(dsb, intermediate, required_input, committed_samples, required_input,
++                        dsb->sec_mixpos + committed_samples * istride);
++            itmp += required_input - committed_samples;
++            continue;
++        }
+         for (; i < required_input; i++)
+             *(itmp++) = get_current_sample(dsb, dsb->buffer->memory,
+                     dsb->buflen, dsb->sec_mixpos + i * istride, channel);
+@@ -696,6 +777,74 @@ static DWORD DSOUND_MixOne(IDirectSoundBufferImpl *dsb, float *mix_buffer, DWORD
+  * Returns:  the length beyond the writepos that was mixed to.
+  */
+ 
++/* x3media log: every ten seconds, what the mixer did. The Thor runs showed its thread at 11-13 %
++ * of a core with no way to tell which buffers it spends that on. */
++static struct mix_stats
++{
++    LARGE_INTEGER start, freq;
++    LONGLONG busy;
++    unsigned int periods, buffers, audible, same_rate, slower, faster, fast16;
++    struct { DWORD rate; WORD bits, channels; unsigned int count; } formats[8];
++} mix_stats;
++
++static void note_buffer(const IDirectSoundBufferImpl *dsb)
++{
++    unsigned int i;
++
++    mix_stats.buffers++;
++    if (secondarybuffer_is_audible((IDirectSoundBufferImpl *)dsb)) mix_stats.audible++;
++    if (dsb->freqAdjustNum == dsb->freqAdjustDen) mix_stats.same_rate++;
++    else if (dsb->freqAdjustNum < dsb->freqAdjustDen) mix_stats.slower++;
++    else mix_stats.faster++;
++    if (is_fast16(dsb)) mix_stats.fast16++;
++    for (i = 0; i < ARRAY_SIZE(mix_stats.formats); i++) {
++        if (!mix_stats.formats[i].count) {
++            mix_stats.formats[i].rate = dsb->freq;
++            mix_stats.formats[i].bits = dsb->pwfx->wBitsPerSample;
++            mix_stats.formats[i].channels = dsb->pwfx->nChannels;
++        }
++        if (mix_stats.formats[i].rate == dsb->freq && mix_stats.formats[i].bits == dsb->pwfx->wBitsPerSample
++                && mix_stats.formats[i].channels == dsb->pwfx->nChannels) {
++            mix_stats.formats[i].count++;
++            break;
++        }
++    }
++}
++
++/* tenths, for printing without floating point (Wine's debug printf has none) */
++static unsigned int tenths(LONGLONG part, LONGLONG whole)
++{
++    return whole ? (unsigned int)((part * 10 + whole / 2) / whole) : 0;
++}
++
++static void report_mix_stats(const LARGE_INTEGER *now)
++{
++    LONGLONG elapsed = now->QuadPart - mix_stats.start.QuadPart, periods = mix_stats.periods ? mix_stats.periods : 1;
++    char formats[256] = "";
++    unsigned int i, busy, playing, audible, same, slower, faster, fast16;
++
++    if (elapsed < 10 * mix_stats.freq.QuadPart) return;
++    for (i = 0; i < ARRAY_SIZE(mix_stats.formats) && mix_stats.formats[i].count; i++) {
++        unsigned int count = tenths(mix_stats.formats[i].count, periods);
++        sprintf(formats + strlen(formats), " %lu/%u/%u:%u.%u", mix_stats.formats[i].rate, mix_stats.formats[i].bits,
++                mix_stats.formats[i].channels, count / 10, count % 10);
++    }
++    busy = tenths(100 * mix_stats.busy, elapsed);
++    playing = tenths(mix_stats.buffers, periods);
++    audible = tenths(mix_stats.audible, periods);
++    same = tenths(mix_stats.same_rate, periods);
++    slower = tenths(mix_stats.slower, periods);
++    faster = tenths(mix_stats.faster, periods);
++    fast16 = tenths(mix_stats.fast16, periods);
++    TRACE_(x3media)("mixer %u s: busy %u.%u%%, %u periods; per period %u.%u buffers playing, %u.%u audible, %u.%u same rate, "
++            "%u.%u slower, %u.%u faster, %u.%u 16-bit direct; rate/bits/channels:%s\n",
++            (unsigned int)(elapsed / mix_stats.freq.QuadPart), busy / 10, busy % 10, mix_stats.periods,
++            playing / 10, playing % 10, audible / 10, audible % 10, same / 10, same % 10, slower / 10, slower % 10,
++            faster / 10, faster % 10, fast16 / 10, fast16 % 10, formats);
++    memset(&mix_stats.busy, 0, sizeof(mix_stats) - offsetof(struct mix_stats, busy));
++    mix_stats.start = *now;
++}
++
+ static void DSOUND_MixToPrimary(const DirectSoundDevice *device, float *mix_buffer, DWORD frames, BOOL *all_stopped)
+ {
+ 	INT i;
+@@ -720,6 +869,7 @@ static void DSOUND_MixToPrimary(const DirectSoundDevice *device, float *mix_buff
+ 					dsb->state = STATE_PLAYING;
+ 
+ 				/* mix next buffer into the main buffer */
++				if (TRACE_ON(x3media)) note_buffer(dsb);
+ 				DSOUND_MixOne(dsb, mix_buffer, frames);
+ 
+ 				*all_stopped = FALSE;
+@@ -781,9 +931,12 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
+ 	DWORD block, pad_bytes, frames;
+ 	UINT32 pad_frames;
+ 	HRESULT hr;
++	LARGE_INTEGER began, ended;
+ 
+ 	TRACE("(%p)\n", device);
+ 
++	if (TRACE_ON(x3media)) QueryPerformanceCounter(&began);
++
+ 	/* **** */
+ 	EnterCriticalSection(&device->mixlock);
+ 
+@@ -830,6 +983,13 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
+ 
+ 		memset(buffer, nfiller, frames * block);
+ 
++		if (TRACE_ON(x3media)) {
++			if (!mix_stats.freq.QuadPart) {
++				QueryPerformanceFrequency(&mix_stats.freq);
++				QueryPerformanceCounter(&mix_stats.start);
++			}
++			mix_stats.periods++;
++		}
+ 		if (!device->normfunction)
+ 			DSOUND_MixToPrimary(device, buffer, frames, &all_stopped);
+ 		else {
+@@ -859,6 +1019,12 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
+ 			DSOUND_WaveQueue(device, device->buffer + writepos, bytes);
+ 	}
+ 
++	if (TRACE_ON(x3media) && mix_stats.freq.QuadPart) {
++		QueryPerformanceCounter(&ended);
++		mix_stats.busy += ended.QuadPart - began.QuadPart;
++		report_mix_stats(&ended);
++	}
++
+ 	LeaveCriticalSection(&(device->mixlock));
+ 	/* **** */
+ }

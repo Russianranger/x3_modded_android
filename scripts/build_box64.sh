@@ -8,11 +8,12 @@
 # OUT/box64 and OUT/box64-build.json.
 #
 # Usage (on an arm64 host): docker run --rm -v "$PWD:/repo:ro" -v "$PWD/box64-out:/out" \
-#     debian:bookworm-slim bash /repo/scripts/build_box64.sh /out
+#     debian:bookworm-slim bash /repo/scripts/build_box64.sh /out [COMMIT]
+# COMMIT defaults to TRASC's pin; CI also builds the newer commit offered as an experiment.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-out=${1:?usage: build_box64.sh OUTDIR}
-commit=2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a
+out=${1:?usage: build_box64.sh OUTDIR [COMMIT]}
+commit=${2:-2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a}
 cmake_flags=(-DARM_DYNAREC=ON -DBAD_SIGNAL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo)
 
 test "$(uname -m)" = aarch64 || { echo "build_box64.sh must run on arm64" >&2; exit 1; }

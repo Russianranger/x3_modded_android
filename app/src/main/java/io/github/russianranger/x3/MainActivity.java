@@ -26,14 +26,15 @@ public final class MainActivity extends Activity {
     private static final int ACCENT=0xff4cc2ff,TEXT=0xffe6edf3,MUTED=0xff8b98a8,BODY=0xffc9d4df,CARD=0xff111a25,BUTTON=0xff1d2b3b;
     static final List<String> HUD_MODES=Arrays.asList("Off","FPS","Full"),OVERLAY_MODES=Arrays.asList("Off","FPS","Detailed"),
         GPU_MODES=Arrays.asList("Automatic","System memory","Tile memory (GMEM)"),
-        RESAMPLERS=Arrays.asList("Efficient (16-tap)","Wine (66-tap)");
+        RESAMPLERS=Arrays.asList("Efficient (16-tap)","Wine (66-tap)"),
+        BOX64_BUILDS=Arrays.asList("0.4.4 (TRASC's)","December 2026 (experiment)");
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private AppPaths paths;
     private GameRuntime runtime;
     private SharedPreferences prefs;
     private TextView statusView,runtimeView,gameView,readinessView,summaryView;
-    private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode,resampler;
+    private Spinner program,resolution,renderer,turnip,dxvk,fps,presentation,cpu,dxvkHud,perfOverlay,gpuMode,resampler,box64;
     private EditText arguments;
     private CheckBox audio,secondScreen,diagnostics,soundDiagnostics,skipArchives,passthrough,performanceHints;
     private Button mediaButton,playButton,stopButton,setupShortcut,cancel;private JSONObject mediaManifest;
@@ -114,8 +115,12 @@ public final class MainActivity extends Activity {
         label(graphics,"GPU rendering mode (Turnip). Automatic picks per render pass; the other two force one way, for comparing frame rates");
         gpuMode=spinner(graphics,GPU_MODES);
         LinearLayout cpuCard=card(options,"CPU emulation");
-        label(cpuCard,"fast is the default. fastest drops x86 memory ordering (back to fast if X3 hangs); balanced and accurate are slower and safer");
-        cpu=spinner(cpuCard,Arrays.asList("fast","fastest","balanced","accurate"));
+        label(cpuCard,"fast is the default. fastest drops x86 memory ordering (back to fast if X3 hangs); lean (experiment) is fastest "
+            +"that also skips flag checks at calls and returns; balanced and accurate are slower and safer");
+        cpu=spinner(cpuCard,Arrays.asList("fast","fastest","lean","balanced","accurate"));
+        label(cpuCard,"Box64 build. 0.4.4 is TRASC's, the one tested so far; December 2026 (experiment) is upstream four months on, "
+            +"with the same X3 fix. The first launch on either rebuilds its translated-code cache, so it loads slower");
+        box64=spinner(cpuCard,BOX64_BUILDS);
         LinearLayout power=card(options,"Power and clocks");
         text(power,"CPU and GPU limits stay as your power mode or governor settings (ClusterTune and the like) set them. "
             +"The performance overlay shows the clocks and their ceiling live.",MUTED,12);
@@ -172,11 +177,12 @@ public final class MainActivity extends Activity {
         select(fps,prefs.getString("display_fps","60"));select(presentation,prefs.getString("presentation","Native surface"));select(cpu,prefs.getString("cpu_profile_v3","fast"));
         select(perfOverlay,prefs.getString("perf_overlay","FPS"));select(dxvkHud,prefs.getString("dxvk_hud_mode","Off"));select(gpuMode,prefs.getString("gpu_mode","Automatic"));
         select(resampler,prefs.getString("audio_resampler","Efficient (16-tap)"));
+        select(box64,prefs.getString("box64_build","0.4.4 (TRASC's)"));
         AdapterView.OnItemSelectedListener changed=new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View view,int position,long id){saveOptions();refresh();}
             public void onNothingSelected(AdapterView<?> parent){}
         };
-        for(Spinner s:new Spinner[]{resolution,renderer,turnip,dxvk,fps,presentation,cpu,perfOverlay,dxvkHud,gpuMode,resampler})s.setOnItemSelectedListener(changed);
+        for(Spinner s:new Spinner[]{resolution,renderer,turnip,dxvk,fps,presentation,cpu,perfOverlay,dxvkHud,gpuMode,resampler,box64})s.setOnItemSelectedListener(changed);
         for(CheckBox c:new CheckBox[]{audio,secondScreen,passthrough,performanceHints})c.setOnCheckedChangeListener((b,on)->{saveOptions();refresh();});
 
         setContentView(root);
@@ -263,6 +269,7 @@ public final class MainActivity extends Activity {
                 .put("dxvk_hud",hudValue(String.valueOf(dxvkHud.getSelectedItem())))
                 .put("turnip_rendering",gpuModeValue(String.valueOf(gpuMode.getSelectedItem())))
                 .put("audio_resampler",resamplerValue(String.valueOf(resampler.getSelectedItem())))
+                .put("box64_build",String.valueOf(box64.getSelectedItem()).startsWith("December")?"next":"pinned")
                 .put("diagnostic_logging",diagnostics.isChecked()).put("sound_diagnostics",soundDiagnostics.isChecked())
                 .put("controller_passthrough",passthrough.isChecked());
         }catch(org.json.JSONException e){return;}
@@ -284,7 +291,8 @@ public final class MainActivity extends Activity {
             .putString("gpu_mode",String.valueOf(gpuMode.getSelectedItem())).putBoolean("second_screen",secondScreen.isChecked())
             .putBoolean("diagnostic_logging",diagnostics.isChecked()).putBoolean("sound_diagnostics",soundDiagnostics.isChecked())
             .putBoolean("controller_passthrough",passthrough.isChecked()).putBoolean("performance_hints",performanceHints.isChecked())
-            .putString("audio_resampler",String.valueOf(resampler.getSelectedItem())).apply();
+            .putString("audio_resampler",String.valueOf(resampler.getSelectedItem()))
+            .putString("box64_build",String.valueOf(box64.getSelectedItem())).apply();
     }
 
     private JSONObject importRecord() {

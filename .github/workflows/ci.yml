@@ -42,7 +42,8 @@ jobs:
         run: bash -n runtime/launch-wine.sh runtime/launch-native.sh tools/trasc_check/run.sh
 
   box64:
-    # TRASC's pinned Box64 plus patches/box64 (first: "66 0F 01 E0" smsw ax, X3AP.exe start-up check).
+    # TRASC's pinned Box64 plus patches/box64 (first: "66 0F 01 E0" smsw ax, X3AP.exe start-up check),
+    # and the same patches on a newer upstream commit, offered in the launcher as an experiment.
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -51,13 +52,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: box64-out
-          key: box64-2f130fab-${{ hashFiles('patches/box64/**', 'scripts/build_box64.sh', 'tests/box64/**') }}
+          key: box64-2f130fab-76a690cf-${{ hashFiles('patches/box64/**', 'scripts/build_box64.sh', 'tests/box64/**') }}
       - name: Build and test patched Box64 (debian:bookworm-slim arm64, as the runtime)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p box64-out
+          mkdir -p box64-out/next
           docker run --rm -v "$PWD:/repo:ro" -v "$PWD/box64-out:/out" debian:bookworm-slim bash /repo/scripts/build_box64.sh /out
-      - run: cat box64-out/box64-build.json
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/box64-out/next:/out" debian:bookworm-slim bash /repo/scripts/build_box64.sh /out 76a690cf67ccdfd45900751873d972954001b12c
+      - run: cat box64-out/box64-build.json box64-out/next/box64-build.json
       - uses: actions/upload-artifact@v4
         with:
           name: box64
@@ -226,7 +228,7 @@ jobs:
           key: payload-${{ hashFiles('payload/trasc-payload.lock.json') }}
       - name: Assemble and verify the native payload
         run: |
-          python3 -I scripts/fetch_trasc_payload.py --box64 box64-out
+          python3 -I scripts/fetch_trasc_payload.py --box64 box64-out --box64-next box64-out/next
           cp media-out/media-addon.json payload/out/assets/payload/media-addon.json
           cp wintools-out/x3pin.exe wintools-out/wintools-build.json payload/out/assets/payload/
           cp wine-dlls-out/amstream.dll wine-dlls-out/winegstreamer.dll wine-dlls-out/dsound.dll wine-dlls-out/wine-dlls.json payload/out/assets/payload/
@@ -254,6 +256,7 @@ jobs:
           unzip -l "$apk" | grep -q "assets/payload/dxvk-3.1.1-d3d9.dll"
           unzip -l "$apk" | grep -q "assets/payload/dxvk-2.7.1-d3d9.dll"
           unzip -l "$apk" | grep -q "assets/payload/dsound.dll"
+          unzip -l "$apk" | grep -q "assets/payload/box64-next$"
       - name: Describe the build
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk

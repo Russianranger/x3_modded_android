@@ -64,8 +64,9 @@ def read_member(archive, member):
         return t.extractfile(info).read()
 
 
-def add_box64(directory, written):
-    """Bundle the patched Box64 built by scripts/build_box64.sh after checking it against its record."""
+def add_box64(directory, written, name="box64"):
+    """Bundle a patched Box64 built by scripts/build_box64.sh after checking it against its record.
+    name is box64 (TRASC's pinned commit) or box64-next (the newer commit, an experiment)."""
     build = json.loads((directory / "box64-build.json").read_text())
     data = (directory / "box64").read_bytes()
     if hashlib.sha256(data).hexdigest() != build["sha256"]:
@@ -75,11 +76,11 @@ def add_box64(directory, written):
         if sha256_file(local) != patch["sha256"]:
             raise SystemExit("box64 was built with a different %s than this checkout" % patch["name"])
     target = OUT / "assets" / "payload"
-    (target / "box64").write_bytes(data)
-    shutil.copyfile(directory / "box64-build.json", target / "box64-build.json")
-    written["assets/payload/box64"] = build["sha256"]
-    written["assets/payload/box64-build.json"] = sha256_file(target / "box64-build.json")
-    print("box64 ok: %s + %s" % (build["commit"][:12], ", ".join(p["name"] for p in build["patches"])))
+    (target / name).write_bytes(data)
+    shutil.copyfile(directory / "box64-build.json", target / (name + "-build.json"))
+    written["assets/payload/" + name] = build["sha256"]
+    written["assets/payload/%s-build.json" % name] = sha256_file(target / (name + "-build.json"))
+    print("%s ok: %s + %s" % (name, build["commit"][:12], ", ".join(p["name"] for p in build["patches"])))
     return {k: build[k] for k in ("commit", "cmake", "patches", "sha256", "built_in")}
 
 
@@ -88,6 +89,7 @@ def main():
     ap.add_argument("--cache", default=str(ROOT / "payload" / "cache"))
     ap.add_argument("--sources", help="copy the verified TRASC launcher-sources.tar.gz here")
     ap.add_argument("--box64", help="directory from scripts/build_box64.sh (patched Box64 + box64-build.json)")
+    ap.add_argument("--box64-next", help="the same for the newer Box64 commit offered as an experiment")
     args = ap.parse_args()
     lock = json.loads(LOCK.read_text())
     cache = Path(args.cache)
@@ -116,6 +118,8 @@ def main():
                   "sources": {k: {"url": v["url"], "sha256": v["sha256"]} for k, v in lock["sources"].items()}}
     if args.box64:
         provenance["box64"] = add_box64(Path(args.box64), written)
+    if args.box64_next:
+        provenance["box64_next"] = add_box64(Path(args.box64_next), written, "box64-next")
     (OUT / "assets" / "payload" / "payload-provenance.json").write_text(json.dumps(provenance, indent=1) + "\n")
     print("payload ok: %d files verified into %s" % (len(written), OUT.relative_to(ROOT)))
     if args.sources:

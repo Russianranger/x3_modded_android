@@ -231,7 +231,7 @@ class FirstDeviceRunTests(unittest.TestCase):
 
     def test_hud_and_gpu_rendering_options_are_checked(self):
         request = dict(mode="game", program="X3AP.exe", resolution="1280x720")
-        for key, bad in (("dxvk_hud", "loud"), ("turnip_rendering", "fast"), ("audio_resampler", "linear")):
+        for key, bad in (("dxvk_hud", "loud"), ("turnip_rendering", "fast"), ("audio_resampler", "linear"), ("box64_build", "latest")):
             with self.assertRaisesRegex(ValueError, key):
                 x3_runner.validate_request(dict(request, **{key: bad}))
         self.assertEqual(x3_runner.DXVK_HUD_MODES["off"], "0")
@@ -256,6 +256,12 @@ class FirstDeviceRunTests(unittest.TestCase):
         self.assertIn("DXVK 2.7.1", message)
         self.assertIn("2.5.3", message)
         self.assertIsNone(x3_runner.dxvk_device_lost("info:  DXVK: v2.5.3\ninfo:  Presenter: Actual swapchain properties:\n"))
+
+    def test_lean_profile_and_box64_builds(self):
+        rc = x3_runner.box64_rc("X3AP.exe", "lean")
+        self.assertIn("BOX64_DYNAREC_SAFEFLAGS=0\n", rc)
+        self.assertIn("BOX64_DYNAREC_STRONGMEM=0\n", rc)
+        self.assertEqual(x3_runner.BOX64_BUILDS, {"pinned": "box64-build.json", "next": "box64-next-build.json"})
 
     def test_newer_dxvk_runs_with_strong_memory_ordering(self):
         self.assertEqual(x3_runner.experimental_dxvk_box64({"dxvk_version": "2.5.3"}), {})

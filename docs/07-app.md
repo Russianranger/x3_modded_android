@@ -84,7 +84,11 @@ PRoot rootfs (TRASC client runtime)
      the overlay's numbers. The pages come from `controls/second-screen.json` and the keymap,
      so a key changed there changes here. The panel never takes the gamepad from the game. The
      Map page holds the map keys until a map view exists. Switch it in game from the game menu
-     or a controller binding. Exported logs list the displays Android reports.
+     or a controller binding. Exported logs list the displays Android reports. Since 0.1.18 it is
+     drawn as a ship console (`ConsoleStyle.java`, no game artwork): each key is a chamfered
+     console button in its group's colour (navigation cyan, targeting red, weapons orange, fleet
+     green, information blue, views violet, interface amber) with its name, what it does, its
+     group and the X3 key it sends; its light comes on and its outline glows while held.
    - **GPU rendering mode** (Options, Turnip only): Automatic, or Turnip forced to system
      memory or to tile memory (`TU_DEBUG=sysmem` / `gmem`), to compare frame rates when the GPU
      is the limit.
@@ -104,8 +108,16 @@ PRoot rootfs (TRASC client runtime)
        and direct call/return. Flag handling and code-change detection stay as in balanced. On
        the Thor, loads took 146 s against balanced's 183 s, and flight ran at 32 fps against 24.
      - **fastest** (experiment): fast without the x86 memory-ordering barriers.
+     - **lean** (experiment, 0.1.18): fastest, and Box64 assumes no call or return needs the
+       x86 flags (`BOX64_DYNAREC_SAFEFLAGS=0`): less work around every call. Compiled code never
+       passes flags across a call; hand-written code that did would misbehave.
      - **balanced**: the settings the Thor runs up to 0.1.9 used.
      - **accurate**: balanced plus exact x87 and rounding.
+
+     **Box64 build** (0.1.18): **0.4.4** (TRASC's pinned commit `2f130fab`, the default) or
+     **December 2026** (experiment): upstream `76a690cf` of 3 December 2026, four months and
+     some 850 commits on, with the same X3 patch, built and tested the same way. Each keeps its
+     own translated-code cache, so the first launch on either loads slower.
 
      If X3 hangs on fastest, go back to fast; on fast, to balanced. The runner warns when X3's main thread
      has used a full core for a minute without any system call or page fault, which is what the
@@ -248,6 +260,13 @@ holds fixes and savings for all three, found on the Thor:
   samples X3 sets up, and the first frames and updates after each segment, flush or state
   change, then counts: a few lines per comms call. The comms face problems never showed up in a
   run with media traces, and those traces are far too heavy to leave on.
+- **0013, dsound:** after 0011 the mixer thread still took 11 % of a core in X3. Every sample
+  went through two or three indirect calls (`dsb->get`, `dsb->put`, `put_aux`), which under
+  Box64 cost more than the arithmetic. 16-bit PCM, mono or stereo, into the stereo device is now
+  read and written directly, in the same-rate path and in the 16-tap path; the values are the
+  same. Locally, ten buffers: 0.25-0.29 s of mixer CPU against 0.38-0.43 s. With the x3media
+  channel (on in every run) the mixer also logs, every ten seconds, how busy it was and what it
+  mixed: buffers playing and audible, at the device rate, slower or faster, and their formats.
 - **0012, winegstreamer:** the MPEG audio, MP3 and MPEG video decoders crashed when stopped
   while the splitter was still delivering. `filter_Stop()` destroys the decoder's GStreamer
   transform and sample queue under the stream lock and only then marks the filter stopped; the
@@ -911,3 +930,16 @@ before: 146 s, median 32).
   `VK_ERROR_DEVICE_LOST` ends the session with advice instead of a frozen game.
 - The DLL tests no longer hang on a crash (winedbg prints its backtrace without a dialog) and
   report a hung scenario as failed instead of aborting the run.
+
+**Changes in 0.1.18:**
+
+- The second screen is drawn as a ship console: chamfered console buttons in each group's
+  colour, with name, description, group and key, a light that comes on while held, console
+  tabs, a status readout and a grid-lined touchpad.
+- Patch 0013: DirectSound mixes 16-bit voices without per-sample indirect calls (about a third
+  less mixer CPU locally) and logs a ten-second mixer summary, so the next logs show what X3
+  plays and what it costs.
+- Options > CPU emulation: a **lean** profile (fastest plus `SAFEFLAGS=0`) and a **Box64
+  build** choice between TRASC's 0.4.4 and upstream of December 2026, both experiments for
+  X3's main thread, the limit at about 38 fps.
+- DXVK's **Full** HUD adds draw calls, submissions and its worker thread's statistics.

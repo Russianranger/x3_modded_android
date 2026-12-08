@@ -21,8 +21,8 @@ final class GameRuntime {
         "client_metrics.py","log_retention.py","runtime_probe.py","pe_info.py"};
     private static final String[] PAYLOAD={"libasound_module_pcm_trasc.so","audio-bundle.json","turnip.so","turnip-26.0.0.so","vulkan-probe",
         "dxvk-d3d9.dll","dxvk-d3d9-x64.dll","dxvk-2.7.1-d3d9.dll","dxvk-2.7.1-d3d9-x64.dll","dxvk-3.1.1-d3d9.dll","dxvk-3.1.1-d3d9-x64.dll","vulkan-bundle.json","wineserver","wineserver-patch.json","x11-frame-bridge","presentation-bundle.json",
-        "payload-provenance.json","box64","box64-build.json","x3pin.exe","wintools-build.json","amstream.dll","winegstreamer.dll","dsound.dll","wine-dlls.json"};
-    private static final String[] EXECUTABLE={"vulkan-probe","wineserver","x11-frame-bridge","box64"};
+        "payload-provenance.json","box64","box64-build.json","box64-next","box64-next-build.json","x3pin.exe","wintools-build.json","amstream.dll","winegstreamer.dll","dsound.dll","wine-dlls.json"};
+    private static final String[] EXECUTABLE={"vulkan-probe","wineserver","x11-frame-bridge","box64","box64-next"};
     final Context context;
     final AppPaths paths;
     final TransientPaths transientPaths;
@@ -87,6 +87,7 @@ final class GameRuntime {
         try(InputStream in=context.getAssets().open(asset);OutputStream out=new FileOutputStream(target)){byte[] b=new byte[1024*1024];int n;while((n=in.read(b))>0)out.write(b,0,n);}
     }
 
+    static String box64Build(JSONObject options){return "next".equals(options.optString("box64_build"))?"box64-next":"box64";}
     synchronized JSONObject start(JSONObject options)throws Exception {
         if(busy)throw new IOException("Another operation is running");
         if(alive())throw new IOException("The game is already running. Show it, or stop it first.");
@@ -113,6 +114,7 @@ final class GameRuntime {
                 .put("turnip_rendering",options.optString("turnip_rendering","auto"))
                 .put("audio_resampler",options.optString("audio_resampler","sinc"))
                 .put("cpu_profile",options.optString("cpu_profile","fast")).put("cpu_affinity","prime")
+                .put("box64_build",box64Build(options).equals("box64-next")?"next":"pinned")
                 .put("runtime_mode",options.optString("runtime_mode","auto"))
                 .put("diagnostic_logging",options.optBoolean("diagnostic_logging",false))
                 .put("sound_diagnostics",options.optBoolean("sound_diagnostics",false))
@@ -127,8 +129,9 @@ final class GameRuntime {
             if(!proot.canExecute())throw new IOException("This APK is missing its ARM64 runtime launcher");
             List<String> command=new ArrayList<>(Arrays.asList(proot.getPath(),"--kill-on-exit","--sysvipc","-0","-r",root.getPath(),
                 "-b",new File(paths.backend,"wineserver").getPath()+":/opt/wine/bin/wineserver",
-                // Patched build of the runtime's own Box64 commit (patches/box64; runner verifies its hash).
-                "-b",new File(paths.backend,"box64").getPath()+":/usr/local/bin/box64",
+                // Patched build of the runtime's own Box64 commit, or of a newer one (Options > CPU
+                // emulation, experiment). patches/box64; the runner verifies the hash of the one bound.
+                "-b",new File(paths.backend,box64Build(options)).getPath()+":/usr/local/bin/box64",
                 // Patched Wine 10.0 builtins (patches/wine): comms video and audio formats in amstream,
                 // seeking in winegstreamer's DirectShow decoders, DirectSound's cheaper resampler.
                 // The runner checks every hash.

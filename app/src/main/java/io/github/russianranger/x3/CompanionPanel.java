@@ -13,10 +13,14 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The second-screen companion panel (0.1.15, groundwork): live stats, pages of X3 hotkeys built
- * from controls/second-screen.json and the keymap, a touchpad for X3's mouse-driven menus, and a
- * Map page that holds the map keys until a map view exists. It only draws and reports touches:
- * the Host (GameActivity) sends keys and pointer moves to the game.
+ * The second-screen companion panel: live stats, pages of X3 hotkeys built from
+ * controls/second-screen.json and the keymap, a touchpad for X3's mouse-driven menus, and a Map
+ * page that holds the map keys until a map view exists. It only draws and reports touches: the
+ * Host (GameActivity) sends keys and pointer moves to the game.
+ *
+ * 0.1.18: drawn as a ship console (ConsoleStyle). Each key is a console button in its group's
+ * colour with its name, what it does, its group and the X3 key it sends; its light comes on
+ * while it is held.
  */
 final class CompanionPanel extends LinearLayout {
     interface Host {
@@ -26,7 +30,7 @@ final class CompanionPanel extends LinearLayout {
         void panelWheel(int amount);
         String panelStats();
     }
-    private static final int TEXT=0xffe6edf3,MUTED=0xff8b98a8,KEY=0xff1d2b3b,ACCENT=0xff4cc2ff;
+    private static final int TEXT=ConsoleStyle.TEXT,MUTED=ConsoleStyle.MUTED,CYAN=ConsoleStyle.CYAN,AMBER=ConsoleStyle.AMBER;
     private final Host host;
     private final JSONObject actions;
     private final JSONArray pages;
@@ -39,19 +43,29 @@ final class CompanionPanel extends LinearLayout {
 
     CompanionPanel(Context context,Host host){
         super(context);this.host=host;
-        setOrientation(VERTICAL);setBackgroundColor(0xff05080c);setPadding(dp(10),dp(8),dp(10),dp(8));
+        setOrientation(VERTICAL);setBackground(new ConsoleStyle.Backdrop(context));setPadding(dp(8),dp(6),dp(8),dp(6));
         actions=asset(context,"controls/x3ap-keymap.json").optJSONObject("actions");
         JSONArray found=asset(context,"controls/second-screen.json").optJSONArray("pages");
         pages=found==null?new JSONArray():found;
-        stats=new TextView(context);stats.setTextColor(0xffbfe8ff);stats.setTextSize(13);stats.setTypeface(Typeface.MONOSPACE);stats.setPadding(dp(4),0,dp(4),dp(6));
-        addView(stats);
+
+        LinearLayout status=new LinearLayout(context);status.setOrientation(VERTICAL);
+        status.setBackground(new ConsoleStyle.Plate(context,CYAN,10,true,false));status.setPadding(dp(14),dp(7),dp(26),dp(8));
+        status.addView(caption("SHIP STATUS",CYAN));
+        stats=new TextView(context);stats.setTextColor(0xffbfe8ff);stats.setTextSize(12);stats.setTypeface(Typeface.MONOSPACE);stats.setLineSpacing(0,1.05f);
+        status.addView(stats);
+        addView(status,new LayoutParams(-1,-2));
+
         HorizontalScrollView strip=new HorizontalScrollView(context);strip.setHorizontalScrollBarEnabled(false);
-        tabs=new LinearLayout(context);tabs.setOrientation(HORIZONTAL);strip.addView(tabs);addView(strip);
+        tabs=new LinearLayout(context);tabs.setOrientation(HORIZONTAL);tabs.setPadding(0,dp(4),0,dp(2));strip.addView(tabs);addView(strip);
         body=new FrameLayout(context);addView(body,new LayoutParams(-1,0,1));
         for(int i=0;i<pages.length();i++){
             final int index=i;
-            Button tab=new Button(context);tab.setText(pages.optJSONObject(i).optString("name"));tab.setAllCaps(false);tab.setTextSize(14);
-            tab.setOnClickListener(v->show(index));LayoutParams p=new LayoutParams(-2,dp(44));p.rightMargin=dp(6);tabs.addView(tab,p);
+            TextView tab=new TextView(context);tab.setText(pages.optJSONObject(i).optString("name").toUpperCase(java.util.Locale.ROOT));
+            tab.setTextSize(13);tab.setTypeface(Typeface.DEFAULT_BOLD);tab.setLetterSpacing(0.08f);tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(16),0,dp(16),0);tab.setClickable(true);
+            tab.setBackground(new ConsoleStyle.Plate(context,pageAccent(i),8,false,false));
+            tab.setOnClickListener(v->{v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);show(index);});
+            LayoutParams p=new LayoutParams(-2,dp(42));p.rightMargin=dp(2);tabs.addView(tab,p);
         }
         if(pages.length()==0){TextView none=new TextView(context);none.setText("Panel data missing from this build.");none.setTextColor(MUTED);body.addView(none);}
         else show(0);
@@ -60,18 +74,28 @@ final class CompanionPanel extends LinearLayout {
     @Override protected void onAttachedToWindow(){super.onAttachedToWindow();handler.post(tick);}
     @Override protected void onDetachedFromWindow(){handler.removeCallbacks(tick);super.onDetachedFromWindow();}
 
+    /** A page's colour: its first key's group, so the Fleet tab is green and so on. */
+    private int pageAccent(int index){
+        JSONObject spec=pages.optJSONObject(index);
+        JSONArray ids=spec==null?null:spec.optJSONArray("actions");
+        if("touchpad".equals(spec==null?null:spec.optString("kind")))return CYAN;
+        JSONObject first=ids==null||actions==null?null:actions.optJSONObject(ids.optString(0));
+        return ConsoleStyle.accent(first==null?null:first.optString("group"));
+    }
+
     private void show(int index){
         page=index;body.removeAllViews();
         for(int i=0;i<tabs.getChildCount();i++){
-            Button tab=(Button)tabs.getChildAt(i);boolean on=i==index;
-            tab.setTextColor(on?0xff04121c:TEXT);tab.setBackground(rounded(on?ACCENT:KEY));
+            TextView tab=(TextView)tabs.getChildAt(i);boolean on=i==index;
+            ((ConsoleStyle.Plate)tab.getBackground()).setLit(on);
+            tab.setTextColor(on?TEXT:MUTED);
         }
         JSONObject spec=pages.optJSONObject(index);
         String kind=spec.optString("kind","keys");
         if(kind.equals("touchpad")){body.addView(touchpad());return;}
         LinearLayout column=new LinearLayout(getContext());column.setOrientation(VERTICAL);
         if(kind.equals("map")){
-            TextView note=new TextView(getContext());note.setTextColor(MUTED);note.setTextSize(12);note.setPadding(dp(4),dp(4),dp(4),dp(6));
+            TextView note=new TextView(getContext());note.setTextColor(MUTED);note.setTextSize(12);note.setPadding(dp(6),dp(4),dp(6),dp(4));
             note.setText("Map view: planned for this screen. For now these keys open and zoom X3's maps on the top screen.");
             column.addView(note);
         }
@@ -79,16 +103,47 @@ final class CompanionPanel extends LinearLayout {
         body.addView(column,new FrameLayout.LayoutParams(-1,-1));
     }
 
-    /** Three columns of hold-able keys: pressed while touched, so Boost and the like work too. */
+    private TextView caption(String text,int color){
+        TextView t=new TextView(getContext());t.setText(text);t.setTextColor(color);t.setTextSize(10);t.setTypeface(Typeface.DEFAULT_BOLD);t.setLetterSpacing(0.15f);
+        return t;
+    }
+
+    /**
+     * Three columns of console keys, pressed while touched so Boost and the like work too. Each
+     * shows the key's name, what it does (the keymap's label, or its group when the label says
+     * no more), the group, and the X3 key it sends.
+     */
     private View grid(JSONArray ids){
         GridLayout grid=new GridLayout(getContext());grid.setColumnCount(3);grid.setUseDefaultMargins(false);
         if(ids==null)return grid;
         for(int i=0;i<ids.length();i++){
             JSONObject action=actions==null?null:actions.optJSONObject(ids.optString(i));
             if(action==null)continue;
-            String combo=action.optString("key");
-            Button key=new Button(getContext());key.setAllCaps(false);key.setTextColor(TEXT);key.setTextSize(15);
-            key.setText(action.optString("short")+"\n"+keyLabel(combo));key.setBackground(rounded(KEY));
+            String combo=action.optString("key"),group=action.optString("group"),name=action.optString("short"),label=action.optString("label",name);
+            int accent=ConsoleStyle.accent(group);
+            LinearLayout key=new LinearLayout(getContext());key.setOrientation(VERTICAL);key.setClickable(true);
+            key.setBackground(new ConsoleStyle.Plate(getContext(),accent,11,true,false));key.setPadding(dp(13),dp(8),dp(12),dp(7));
+            key.setContentDescription(name+", "+label+", key "+keyLabel(combo));
+
+            TextView title=new TextView(getContext());title.setText(name);title.setTextSize(15);title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(new ColorStateList(new int[][]{{android.R.attr.state_pressed},{}},new int[]{ConsoleStyle.mix(accent,0xffffffff,0.55f),TEXT}));
+            title.setDuplicateParentStateEnabled(true);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setPadding(0,0,dp(16),0);
+            key.addView(title);
+
+            TextView what=new TextView(getContext());what.setText(label.equals(name)?group:label);what.setTextSize(11);what.setTextColor(MUTED);
+            what.setMaxLines(2);what.setEllipsize(android.text.TextUtils.TruncateAt.END);what.setLineSpacing(0,0.95f);
+            key.addView(what,new LayoutParams(-1,0,1));
+
+            LinearLayout foot=new LinearLayout(getContext());foot.setOrientation(HORIZONTAL);foot.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tag=caption(ConsoleStyle.tag(group),ConsoleStyle.alpha(accent,0xd0));
+            foot.addView(tag,new LayoutParams(0,-2,1));
+            TextView chip=new TextView(getContext());chip.setText(keyLabel(combo));chip.setTextSize(11);chip.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);
+            chip.setTextColor(AMBER);chip.setSingleLine(true);chip.setPadding(dp(8),dp(1),dp(8),dp(2));
+            chip.setBackground(new ConsoleStyle.Plate(getContext(),AMBER,4,false,false));chip.setDuplicateParentStateEnabled(true);
+            foot.addView(chip);
+            key.addView(foot);
+
             key.setOnTouchListener((v,event)->{
                 switch(event.getActionMasked()){
                     case MotionEvent.ACTION_DOWN:v.setPressed(true);host.panelKeys(combo,true);v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);return true;
@@ -97,9 +152,9 @@ final class CompanionPanel extends LinearLayout {
                 }
             });
             GridLayout.LayoutParams p=new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED,1f),GridLayout.spec(GridLayout.UNDEFINED,1f));
-            p.width=0;p.height=dp(76);p.setMargins(dp(4),dp(4),dp(4),dp(4));grid.addView(key,p);
+            p.width=0;p.height=dp(92);p.setMargins(dp(2),dp(2),dp(2),dp(2));grid.addView(key,p);
         }
-        ScrollView scroll=new ScrollView(getContext());scroll.addView(grid);return scroll;
+        ScrollView scroll=new ScrollView(getContext());scroll.setVerticalScrollBarEnabled(false);scroll.addView(grid);return scroll;
     }
 
     /** Drag to move X3's pointer, tap to click, two-finger tap for the right button. */
@@ -107,9 +162,19 @@ final class CompanionPanel extends LinearLayout {
         LinearLayout column=new LinearLayout(getContext());column.setOrientation(VERTICAL);
         View pad=new View(getContext()){
             private float lastX,lastY,travel;private long downAt;private int fingers;
-            private final Paint hint=new Paint(Paint.ANTI_ALIAS_FLAG);
-            {setBackground(rounded(0xff0d1620));hint.setColor(MUTED);hint.setTextSize(dp(14));hint.setTextAlign(Paint.Align.CENTER);}
-            @Override protected void onDraw(Canvas canvas){super.onDraw(canvas);canvas.drawText("Touchpad · drag to move, tap to click, two fingers for right click",getWidth()/2f,getHeight()/2f,hint);}
+            private final Paint hint=new Paint(Paint.ANTI_ALIAS_FLAG),grid=new Paint(Paint.ANTI_ALIAS_FLAG);
+            {setBackground(new ConsoleStyle.Plate(getContext(),CYAN,18,false,true));hint.setColor(MUTED);hint.setTextSize(dp(13));hint.setTextAlign(Paint.Align.CENTER);}
+            @Override protected void onDraw(Canvas canvas){
+                super.onDraw(canvas);
+                float w=getWidth(),h=getHeight(),cx=w/2f,cy=h/2f,step=dp(32);
+                grid.setStrokeWidth(1);grid.setColor(0x1839c8ff);
+                for(float x=cx%step;x<w;x+=step)canvas.drawLine(x,dp(8),x,h-dp(8),grid);
+                for(float y=cy%step;y<h;y+=step)canvas.drawLine(dp(8),y,w-dp(8),y,grid);
+                grid.setColor(0x6039c8ff);grid.setStrokeWidth(dp(1));
+                canvas.drawLine(cx-dp(18),cy,cx-dp(6),cy,grid);canvas.drawLine(cx+dp(6),cy,cx+dp(18),cy,grid);
+                canvas.drawLine(cx,cy-dp(18),cx,cy-dp(6),grid);canvas.drawLine(cx,cy+dp(6),cx,cy+dp(18),grid);
+                canvas.drawText("Touchpad · drag to move, tap to click, two fingers for right click",cx,h-dp(16),hint);
+            }
             @Override public boolean onTouchEvent(MotionEvent event){
                 switch(event.getActionMasked()){
                     case MotionEvent.ACTION_DOWN:lastX=event.getX();lastY=event.getY();travel=0;downAt=event.getEventTime();fingers=1;return true;
@@ -128,29 +193,28 @@ final class CompanionPanel extends LinearLayout {
         };
         column.addView(pad,new LayoutParams(-1,0,1));
         LinearLayout row=new LinearLayout(getContext());row.setOrientation(HORIZONTAL);
-        holdButton(row,"Left button",()->host.panelMouse(1,true),()->host.panelMouse(1,false));
-        holdButton(row,"Right button",()->host.panelMouse(4,true),()->host.panelMouse(4,false));
-        holdButton(row,"Scroll up",()->host.panelWheel(1),null);
-        holdButton(row,"Scroll down",()->host.panelWheel(-1),null);
+        holdButton(row,"Left button",CYAN,()->host.panelMouse(1,true),()->host.panelMouse(1,false));
+        holdButton(row,"Right button",CYAN,()->host.panelMouse(4,true),()->host.panelMouse(4,false));
+        holdButton(row,"Scroll up",AMBER,()->host.panelWheel(1),null);
+        holdButton(row,"Scroll down",AMBER,()->host.panelWheel(-1),null);
         column.addView(row);
         return column;
     }
-    private void holdButton(LinearLayout row,String title,Runnable down,Runnable up){
-        Button b=new Button(getContext());b.setText(title);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackground(rounded(KEY));
+    private void holdButton(LinearLayout row,String title,int accent,Runnable down,Runnable up){
+        TextView b=new TextView(getContext());b.setText(title);b.setGravity(Gravity.CENTER);b.setTextSize(13);b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(TEXT);b.setClickable(true);b.setBackground(new ConsoleStyle.Plate(getContext(),accent,9,true,false));
         b.setOnTouchListener((v,event)->{
-            if(event.getActionMasked()==MotionEvent.ACTION_DOWN){v.setPressed(true);down.run();}
+            if(event.getActionMasked()==MotionEvent.ACTION_DOWN){v.setPressed(true);v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);down.run();}
             else if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){v.setPressed(false);if(up!=null)up.run();}
             return true;
         });
-        LayoutParams p=new LayoutParams(0,dp(64),1);p.setMargins(dp(4),dp(6),dp(4),0);row.addView(b,p);
+        LayoutParams p=new LayoutParams(0,dp(60),1);p.setMargins(dp(2),dp(4),dp(2),0);row.addView(b,p);
     }
 
     static String keyLabel(String combo){
         return combo.replace("ShiftLeft+","Shift+").replace("ControlLeft","Ctrl").replace("AltLeft+","Alt+").replace("Key","").replace("Digit","")
             .replace("Period",".").replace("Comma",",").replace("Numpad","Num ").replace("Arrow","");
     }
-    private GradientDrawable shape(int color){GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(12));return g;}
-    private Drawable rounded(int color){return new RippleDrawable(ColorStateList.valueOf(0x55ffffff),shape(color),null);}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private static JSONObject asset(Context context,String name){
         try(InputStream in=context.getAssets().open(name)){
