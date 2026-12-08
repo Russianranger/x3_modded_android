@@ -10,9 +10,12 @@ Where X3AP finds a file (after the X3 Customizer's notes, which match the game):
     A catalog NN.cat lists "path size" lines after its .dat name, XOR'd with a running key that
     starts at 0xDB; NN.dat holds the files back to back, each byte XOR'd with 0x33.
   * A .pck file is gzip, or X3's older form where the first byte XOR 0xC8 is a key for the rest.
-  * Text: t/NNNN-L044 (English), higher file numbers override lower. Page 300007 is AP's copy of
-    page 7 and wins over it. Sector names are page 7, id 102YYXX with both counted from 1. A text
-    may refer to another as {page,id}; (parentheses) are comments; a backslash escapes.
+  * Text: addon/t/NNNN-L044 (English), higher file numbers override lower; within a file pages
+    30xxxx, 35xxxx and 38xxxx stand in for page xxxx, in that order. Sector names are page 7, id
+    102YYXX with both counted from 1. A text may refer to another as {page,id}; (parentheses)
+    are comments; a backslash escapes. (x3art/x3t and garveen/x3tcmap read them the same way.)
+  * Gates (<o t="18">): gid is the side (N, S, W, E), gx/gy the sector it leads to, and s the
+    kind: 0-3 a gate, 4 destroyed, 5-8 a trans-orbital accelerator, 9-20 a Xenon hub gate.
 """
 
 import gzip
@@ -155,10 +158,10 @@ COLOUR = re.compile(r'\\033[A-Za-z]')
 
 
 def page_number(page):
-    """(page, prefixed): AP's 30xxxx and 35xxxx pages stand in for xxxx and win over it."""
-    if 350000 <= page < 400000: return page - 350000, True
-    if 300000 <= page < 350000: return page - 300000, True
-    return page, False
+    """(page, rank): pages 30xxxx, 35xxxx and 38xxxx stand in for xxxx, each over the one before."""
+    for rank, base in ((3, 380000), (2, 350000), (1, 300000)):
+        if base <= page < base + (220000 if rank == 3 else 50000): return page - base, rank
+    return page, 0
 
 
 def read_texts(files):
@@ -168,20 +171,18 @@ def read_texts(files):
     for name in files.listing(space, 't'):
         match = TEXT_FILE.match(name)
         if match: numbered.append((int(match.group(1) or match.group(2)), name))
-    texts, prefixed_keys, used = {}, set(), []
+    texts, used = {}, []
     for _, name in sorted(set((n, name.rsplit('.', 1)[0]) for n, name in numbered)):
         found = files.read('t/' + name + '.xml')
         if found is None: continue
         used.append(found[1])
+        pages = []
         for page in PAGE.finditer(decode_text(found[0])):
             number = PAGE_ID.search(page.group(1))
-            if not number: continue
-            base, prefixed = page_number(int(number.group(1)))
-            for entry in ENTRY.finditer(page.group(2)):
-                key = (base, int(entry.group(1)))
-                if prefixed or key not in prefixed_keys:
-                    texts[key] = entry.group(2)
-                    if prefixed: prefixed_keys.add(key)
+            if number: pages.append((page_number(int(number.group(1))), page.group(2)))
+        for (base, _), body in sorted(pages, key=lambda item: item[0][1]):
+            for entry in ENTRY.finditer(body):
+                texts[(base, int(entry.group(1)))] = entry.group(2)
     return texts, used
 
 
@@ -217,7 +218,8 @@ def number(value, default=0):
 
 
 def read_sectors(text):
-    """Sectors (<o t="1" x y r>) with their gates (<o t="18" s gx gy>) and a count of what is in them."""
+    """Sectors (<o t="1" x y r>) with their gates as [kind s, side gid, gx, gy] and a count of
+    what is in them."""
     sectors, depth, current = [], 0, None
     for match in OBJECT.finditer(text):
         closing, attributes, empty = match.groups()
@@ -234,7 +236,8 @@ def read_sectors(text):
         elif depth == 1 and current is not None:
             kind = values.get('t')
             if kind == '18' and 'gx' in values and 'gy' in values:
-                current['gates'].append([number(values.get('s'), -1), number(values['gx']), number(values['gy'])])
+                current['gates'].append([number(values.get('s'), -1), number(values.get('gid'), -1),
+                                         number(values['gx']), number(values['gy'])])
             elif kind in CONTENTS:
                 current[CONTENTS[kind]] += 1
         if not empty: depth += 1
@@ -253,13 +256,14 @@ def build(game):
     for sector in sectors:
         raw = resolve(texts, SECTOR_NAMES, 1020000 + (sector['y'] + 1) * 100 + sector['x'] + 1)
         sector['name'] = clean(raw) if raw else ''
-        for _, x, y in sector['gates']:
-            if (x, y) in places and (x, y) != (sector['x'], sector['y']):
-                links.add(tuple(sorted([(sector['x'], sector['y']), (x, y)])))
+        for kind, _, x, y in sector['gates']:
+            if kind == 4 or (x, y) not in places or (x, y) == (sector['x'], sector['y']): continue   # 4: destroyed
+            ends = tuple(sorted([(sector['x'], sector['y']), (x, y)]))
+            links.add(ends + ((1 if 5 <= kind <= 8 else 0),))
     return {'universe': found[1], 'text_files': used,
             'size': [max(s['x'] for s in sectors) + 1, max(s['y'] for s in sectors) + 1],
             'races': {str(k): v for k, v in RACES.items()},
-            'sectors': sectors, 'links': [[a[0], a[1], b[0], b[1]] for a, b in sorted(links)]}
+            'sectors': sectors, 'links': [[a[0], a[1], b[0], b[1], toa] for a, b, toa in sorted(links)]}
 
 
 def fingerprint(game):

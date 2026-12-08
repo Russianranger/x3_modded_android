@@ -47,7 +47,8 @@ UNIVERSE = b'''<?xml version="1.0" encoding="UTF-8"?>
 </o>
 <o x="0" y="1" r="6" t="1">
   <o t="18" s="0" gid="0" gx="0" gy="0" gtid="1"/>
-  <o t="18" s="4" gid="4" gx="9" gy="9" gtid="0"/>
+  <o t="18" s="4" gid="1" gx="9" gy="9" gtid="0"/>
+  <o t="18" s="7" gid="2" gx="3" gy="2" gtid="3"/>
 </o>
 <o x="3" y="2" r="12" t="1"/>
 </universe>
@@ -70,7 +71,7 @@ class UniverseMapTests(unittest.TestCase):
                                      (300007, [(20000, 'Avarice'), (1020102, 'Three Worlds')])))})
         write_catalog(addon, 2, {'maps\\x3_universe.pck': old_pck(UNIVERSE)})
         # a mod's loose text: a reference, a comment, an escaped bracket, a colour code and an entity
-        (addon / 't' / '7027-L044.xml').write_bytes(texts((7, [(1020201, '{7,20000}'),
+        (addon / 't' / '7027-L044.xml').write_bytes(texts((7, [(1020201, '{7,20000}'), (1020101, 'Kingdom End'),
                                                                (1020304, r'\033RHell \(Forge\) (comment) &amp; Co')])))
 
     def tearDown(self):
@@ -102,14 +103,16 @@ class UniverseMapTests(unittest.TestCase):
         self.assertEqual(sectors[(3, 2)]['name'], 'Hell (Forge) & Co')
         self.assertEqual(sectors[(1, 0)]['asteroids'], 2)
         self.assertEqual(result['races']['12'], 'Unclaimed')
-        # links are undirected, once each, and only to sectors that exist
-        self.assertEqual(result['links'], [[0, 0, 0, 1], [0, 0, 1, 0]])
+        # links are undirected, once each, only to sectors that exist and not through destroyed
+        # gates; a trans-orbital accelerator (s 5-8) is marked
+        self.assertEqual(result['links'], [[0, 0, 0, 1, 0], [0, 0, 1, 0, 0], [0, 1, 3, 2, 1]])
+        self.assertEqual(sectors[(0, 1)]['gates'][0], [0, 0, 0, 0])
         self.assertEqual(len(result['text_files']), 2)
 
     def test_map_is_cached_until_the_game_files_change(self):
         target = Path(self.tmp.name) / 'cache' / 'x3-universe.json'
         first = x3_universe.write_map(self.game, target)
-        self.assertEqual((first['cached'], first['sectors'], first['links'], first['error']), (False, 4, 2, None))
+        self.assertEqual((first['cached'], first['sectors'], first['links'], first['error']), (False, 4, 3, None))
         self.assertTrue(x3_universe.write_map(self.game, target)['cached'])
         stamp = target.stat().st_mtime_ns
         (self.game / 'addon' / 't' / '7027-L044.xml').write_bytes(texts((7, [(1020201, 'Renamed')])))
