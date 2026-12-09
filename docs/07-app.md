@@ -274,10 +274,12 @@ holds fixes and savings for all three, found on the Thor:
   the GOP at 2840.3, one to 2833.4 the GOP at 2896.3, and beyond about 3000 s nothing at all, so
   the stream ended at once. 0010's three corrections took a GOP 34-39 s late. Seeks now remember
   where every position landed in the file and start from one that landed in place before. If
-  none did, they try up to twelve positions (the difference, then a widening scan), counting an
-  immediate end of stream as a landing nowhere. Out of probes, they take the latest landing up to
-  12 s early, and the decoder drops what comes before the target. CI scenario: a movie whose
-  clips' clocks jump back and forth (`faces-clips-scrambled.mpg`).
+  none did, they try up to sixteen positions (the difference, then a widening scan, never past a
+  position that found nothing). An immediate end of stream counts as a landing nowhere, whether
+  it came from X3's own seek or a probe (0.1.22: 0.1.21 missed the first case, so docking in
+  the second sector showed no face). Out of probes, they take the latest landing up to 12 s
+  early, and the decoder drops what comes before the target. CI scenario: a movie whose clips'
+  clocks jump back and forth and end early (`faces-clips-scrambled.mpg`).
 - **0015, amstream:** hailing a station froze X3, with its voice looping. A face seek ended the
   stream at once. The stream thread then held the media stream filter's lock while sending
   EC_COMPLETE, which needs the graph's event lock. X3's main thread held that event lock while
@@ -1010,3 +1012,13 @@ before: 146 s, median 32).
   X3's main thread for tens of milliseconds, and after 20 s the sampling stopped altogether.
   Each summary now says how long the samples held the thread. Sampling stops, with a note, if a
   context does not arrive within half a second, and the thread always resumes.
+
+**Changes in 0.1.22:**
+
+- Patch 0016: a face seek that ends the stream at once, before any picture, now starts the
+  search too. In 0.1.21 only the search's own probes did that, so the docking face in the second
+  sector never came. Probes also skip positions at or past one that found nothing, and the
+  search has sixteen of them.
+- The profiler no longer stops when a sample's context does not arrive (in 0.1.21 it stopped
+  after 41 s). It counts the sample as "without a context", moves on with a fresh worker, and
+  only counts a sample's hold when the thread really stopped.

@@ -240,7 +240,10 @@ struct profile_args { HANDLE process, thread; };
  * up waiting. Under Box64 a suspend is a signal the thread must take and answer through the
  * wineserver; 0.1.20's first run on the Thor showed each sample holding the main thread for tens
  * of milliseconds, and after 20 s the samples stopped, the profiler waiting for a context that
- * never came. */
+ * never came. In 0.1.21 a context did not come within 0.5 s after 41 s, and the profiler
+ * stopped there. Now such a worker is left to its wait, the thread is resumed, the sample is
+ * counted as "no context", and a fresh worker takes the next one (up to MAX_WORKERS). */
+#define MAX_WORKERS 16
 struct sampler
 {
     HANDLE process, thread, request, suspended, done;
@@ -269,22 +272,35 @@ static DWORD WINAPI sample_worker(void *param)
 }
 
 static double held_ms, held_max_ms, window_held_ms;
+static unsigned int no_context, window_no_context;
+
+static struct sampler *new_sampler(HANDLE process, HANDLE thread)
+{
+    struct sampler *s = calloc(1, sizeof(*s));
+    HANDLE worker;
+
+    if (!s) return NULL;
+    s->process = process; s->thread = thread;
+    s->request = CreateEventW(NULL, FALSE, FALSE, NULL);
+    s->suspended = CreateEventW(NULL, FALSE, FALSE, NULL);
+    s->done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!s->request || !s->suspended || !s->done || !(worker = CreateThread(NULL, 0, sample_worker, s, 0, NULL))) return NULL;
+    CloseHandle(worker);
+    return s;
+}
 
 static DWORD WINAPI profile(void *param)
 {
     struct profile_args *args = param;
     ULONGLONG start = GetTickCount64(), last_report = start, last_refresh = 0;
-    static struct sampler sampler;
+    struct sampler *sampler = new_sampler(args->process, args->thread);
     LARGE_INTEGER frequency, before, after;
+    unsigned int workers = 1;
     char title[64];
     int i;
 
     QueryPerformanceFrequency(&frequency);
-    sampler.process = args->process; sampler.thread = args->thread;
-    sampler.request = CreateEventW(NULL, FALSE, FALSE, NULL);
-    sampler.suspended = CreateEventW(NULL, FALSE, FALSE, NULL);
-    sampler.done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    CloseHandle(CreateThread(NULL, 0, sample_worker, &sampler, 0, NULL));
+    if (!sampler) { psay("x3prof: could not start a sampling worker\n"); return 0; }
 
     for (;;) {
         char key[112], caller[112], here[112];
@@ -296,30 +312,34 @@ static DWORD WINAPI profile(void *param)
         if (WaitForSingleObject(args->process, PROFILE_PERIOD_MS) != WAIT_TIMEOUT) break;
         if (now - last_refresh > 2000) { refresh_modules(args->process); last_refresh = now; }
         QueryPerformanceCounter(&before);
-        SetEvent(sampler.request);
-        WaitForSingleObject(sampler.suspended, INFINITE);
-        if (sampler.suspend_failed) break;
-        waited = WaitForSingleObject(sampler.done, 500);
+        SetEvent(sampler->request);
+        WaitForSingleObject(sampler->suspended, INFINITE);
+        if (sampler->suspend_failed) break;
+        waited = WaitForSingleObject(sampler->done, 500);
         /* the suspend is always undone here, context or not */
         ResumeThread(args->thread);
         QueryPerformanceCounter(&after);
         ms = (after.QuadPart - before.QuadPart) * 1000.0 / frequency.QuadPart;
+        if (waited != WAIT_OBJECT_0) {
+            /* the thread had not stopped, so it was not held */
+            no_context++; window_no_context++;
+            psay("x3prof: %lu s: no context for the suspended main thread within 0.5 s; it runs on%s\n",
+                 (unsigned long)(DWORD)(now - start) / 1000, workers >= MAX_WORKERS ? "; stopping" : "");
+            if (workers >= MAX_WORKERS || !(sampler = new_sampler(args->process, args->thread))) break;
+            workers++;
+            continue;
+        }
         held_ms += ms; window_held_ms += ms;
         if (ms > held_max_ms) held_max_ms = ms;
-        if (waited != WAIT_OBJECT_0) {
-            psay("x3prof: stopped after %lu s: no context for the suspended main thread within 0.5 s (it runs on)\n",
-                 (unsigned long)(DWORD)(now - start) / 1000);
-            break;
-        }
-        if (!sampler.ok) { window_lost++; total_lost++; continue; }
-        describe(args->process, sampler.context.Eip, key, sizeof(key));
+        if (!sampler->ok) { window_lost++; total_lost++; continue; }
+        describe(args->process, sampler->context.Eip, key, sizeof(key));
         count(where, &where_count, key);
         /* the first return address on the stack in another module: who called in here */
-        own = module_at(sampler.context.Eip);
+        own = module_at(sampler->context.Eip);
         snprintf(caller, sizeof(caller), "%s <- ?", key);
-        for (i = 0; i < (int)(sampler.got / sizeof(DWORD)); i++) {
-            struct module_info *m = module_at(sampler.stack[i]);
-            if (m && m != own) { describe(args->process, sampler.stack[i], here, sizeof(here)); snprintf(caller, sizeof(caller), "%.48s <- %.60s", key, here); break; }
+        for (i = 0; i < (int)(sampler->got / sizeof(DWORD)); i++) {
+            struct module_info *m = module_at(sampler->stack[i]);
+            if (m && m != own) { describe(args->process, sampler->stack[i], here, sizeof(here)); snprintf(caller, sizeof(caller), "%.48s <- %.60s", key, here); break; }
         }
         /* callers only for samples outside the program itself (module 0 is its image) */
         if (own && own != &modules_seen[0]) count(callers, &caller_count, caller);
@@ -328,18 +348,19 @@ static DWORD WINAPI profile(void *param)
             snprintf(title, sizeof(title), "%lu-%lu s", (unsigned long)(DWORD)(last_report - start) / 1000,
                      (unsigned long)(DWORD)(now - start) / 1000);
             report(title, FALSE);
-            psay("x3prof: %s: the main thread was held %.1f ms per sample, %.1f%% of its time\n", title,
-                 window_samples ? window_held_ms / (window_samples + window_lost) : 0.0, window_held_ms / (now - last_report) * 100.0);
+            psay("x3prof: %s: the main thread was held %.1f ms per sample, %.1f%% of its time; %u samples without a context\n", title,
+                 window_samples ? window_held_ms / (window_samples + window_lost) : 0.0, window_held_ms / (now - last_report) * 100.0,
+                 window_no_context);
             for (i = 0; i < where_count; i++) where[i].window = 0;
             for (i = 0; i < caller_count; i++) callers[i].window = 0;
-            window_samples = window_lost = 0; window_held_ms = 0;
+            window_samples = window_lost = window_no_context = 0; window_held_ms = 0;
             last_report = now;
         }
     }
     report("whole run", TRUE);
     if (total_samples + total_lost)
-        psay("x3prof: whole run: the main thread was held %.1f ms per sample (at most %.0f ms)\n",
-             held_ms / (total_samples + total_lost), held_max_ms);
+        psay("x3prof: whole run: the main thread was held %.1f ms per sample (at most %.0f ms); %u samples without a context\n",
+             held_ms / (total_samples + total_lost), held_max_ms, no_context);
     return 0;
 }
 

@@ -12,19 +12,22 @@ into a loop of seeks, each ending the stream again.
 
 Each probe costs a few milliseconds. Remember every position's landing for the file, and seek
 first where an earlier seek landed in place (X3 shows the same faces again and again). Otherwise
-try up to twelve positions: the difference from the last landing, then a widening scan either
-side of the target. A seek that ends the stream before any picture is a probe that landed
-nowhere. Out of probes, go back to the latest landing up to twelve seconds early, and let the
-decoder drop what comes before the target.
+try up to sixteen positions: the difference from the last landing, then a widening scan around
+the target, mostly below it, and never at or past a position that found nothing. A seek that
+ends the stream before any picture is a probe that landed nowhere, whether it was the
+application's seek or one of ours (0.1.21 searched only after its own: docking, X3 sought 2995.8
+and 3007.8 and the stream ended at once, again and again). Out of probes, go back to the latest
+landing up to twelve seconds early, and let the decoder drop what comes before the target.
 
-faces-clips-scrambled.mpg moves each clip's pack clocks by its own offset, back and forth: with
-0010 two of twelve seeks showed another clip; with this, none.
+faces-clips-scrambled.mpg moves each clip's pack clocks by its own offset, back and forth, and
+ends them early, so seeks to the last clips find nothing: with 0010, 7 of 12 seeks found
+nothing; with 0.1.21's first version of this, 4; with this, none.
 ---
- dlls/winegstreamer/quartz_parser.c | 190 +++++++++++++++++++++++++++--
- 1 file changed, 177 insertions(+), 13 deletions(-)
+ dlls/winegstreamer/quartz_parser.c | 215 +++++++++++++++++++++++++++--
+ 1 file changed, 202 insertions(+), 13 deletions(-)
 
 diff --git a/dlls/winegstreamer/quartz_parser.c b/dlls/winegstreamer/quartz_parser.c
-index fa4e2d3..8773ff2 100644
+index fa4e2d3..b538535 100644
 --- a/dlls/winegstreamer/quartz_parser.c
 +++ b/dlls/winegstreamer/quartz_parser.c
 @@ -79,8 +79,17 @@ struct parser
@@ -40,7 +43,7 @@ index fa4e2d3..8773ff2 100644
  };
  
 +#define LANDED_NOWHERE (((LONGLONG)1) << 62)
-+#define MAX_PROBES 12
++#define MAX_PROBES 16
 +
  struct parser_source
  {
@@ -55,7 +58,7 @@ index fa4e2d3..8773ff2 100644
      LONGLONG first_frame;           /* frame number of the movie's first GOP, or -1 */
  };
  
-@@ -1213,6 +1225,114 @@ static REFERENCE_TIME mpeg1_frames_time(LONGLONG frames, LONGLONG frame_time, LO
+@@ -1213,6 +1225,136 @@ static REFERENCE_TIME mpeg1_frames_time(LONGLONG frames, LONGLONG frame_time, LO
   * A time code is used only when the first one after a seek lands where the seek went, and
   * relative to the movie's first time code; if one does not, the stream is left untimed and
   * parser_seek_start() stops seeking early for it. */
@@ -89,6 +92,23 @@ index fa4e2d3..8773ff2 100644
 +    return landed != LANDED_NOWHERE && landed <= target - 1500000 && landed >= target - earliest;
 +}
 +
++/* The lowest remembered position from which the demuxer found nothing: past the end of its
++ * clock, so every position after it finds nothing too. Or -1. */
++static LONGLONG remembered_nowhere(struct parser *filter)
++{
++    LONGLONG lowest = -1;
++    unsigned int i;
++
++    EnterCriticalSection(&filter->landings_cs);
++    for (i = 0; i < filter->landing_count; ++i)
++    {
++        if (filter->landings[i].landed == LANDED_NOWHERE && (lowest < 0 || filter->landings[i].from < lowest))
++            lowest = filter->landings[i].from;
++    }
++    LeaveCriticalSection(&filter->landings_cs);
++    return lowest;
++}
++
 +/* The remembered position whose landing fits target, the latest such landing; or -1. */
 +static LONGLONG remembered_start(struct parser *filter, LONGLONG target, LONGLONG earliest, LONGLONG *landed)
 +{
@@ -112,10 +132,12 @@ index fa4e2d3..8773ff2 100644
 +    return best;
 +}
 +
-+static bool probe_tried(const struct parser_source *pin, LONGLONG from)
++static bool probe_tried(const struct parser_source *pin, LONGLONG from, LONGLONG nowhere)
 +{
 +    unsigned int i;
 +
++    if (nowhere >= 0 && from >= nowhere)
++        return true;
 +    for (i = 0; i < pin->tried_count; ++i)
 +        if (pin->tried[i] - from < 2000000 && from - pin->tried[i] < 2000000)
 +            return true;
@@ -128,25 +150,28 @@ index fa4e2d3..8773ff2 100644
 + * seek to 2765.9 s landed on the GOP at 2840.3, one to 2833.4 on 2896.3, one to 2828.3 on 2823.7,
 + * and past about 3000 s nothing was found at all). Each probe costs a few milliseconds, so try
 + * up to MAX_PROBES positions: one that landed in place for an earlier seek, the difference from
-+ * the last landing, then a widening scan around the target. Out of probes, go back to the latest
-+ * landing up to twelve seconds early; the decoder drops what comes before the target. */
++ * the last landing, then a widening scan around the target, mostly below it, and never at or
++ * past a position that found nothing (0.1.21: X3 docking sought 2995.8 and 3007.8, and the
++ * stream ended at once). Out of probes, go back to the latest landing up to twelve seconds
++ * early; the decoder drops what comes before the target. */
 +static LONGLONG next_probe(struct parser *filter, struct parser_source *pin, LONGLONG target, LONGLONG landed)
 +{
-+    static const int steps[] = {-4, 3, -8, 6, -15, 10, -25, 20, -40, 35, -60};
-+    LONGLONG next;
++    static const int steps[] = {-4, 3, -8, 6, -12, -16, 10, -20, -25, 16, -30, -40, 25, -50, -60, -80};
++    LONGLONG next, nowhere = remembered_nowhere(filter);
 +    unsigned int i;
 +
 +    if (pin->final_probe)
 +        return -1;
-+    if ((next = remembered_start(filter, target, 25000000, NULL)) >= 0 && !probe_tried(pin, next))
++    if ((next = remembered_start(filter, target, 25000000, NULL)) >= 0 && !probe_tried(pin, next, -1))
 +        return next;
 +    if (pin->reseeks < MAX_PROBES)
 +    {
-+        if (landed != LANDED_NOWHERE && !probe_tried(pin, next = max(pin->seek_start + (target - 10000000 - landed), 0)))
++        if (landed != LANDED_NOWHERE
++                && !probe_tried(pin, next = max(pin->seek_start + (target - 10000000 - landed), 0), nowhere))
 +            return next;
 +        for (i = 0; i < ARRAY_SIZE(steps); ++i)
 +        {
-+            if (!probe_tried(pin, next = max(target - 10000000 + steps[i] * (LONGLONG)10000000, 0)))
++            if (!probe_tried(pin, next = max(target - 10000000 + steps[i] * (LONGLONG)10000000, 0), nowhere))
 +                return next;
 +        }
 +    }
@@ -170,7 +195,7 @@ index fa4e2d3..8773ff2 100644
  static bool mpeg1_frame_time(struct parser_source *pin, const BYTE *data, uint32_t size,
          REFERENCE_TIME *time, REFERENCE_TIME *length)
  {
-@@ -1274,20 +1394,24 @@ static bool mpeg1_frame_time(struct parser_source *pin, const BYTE *data, uint32
+@@ -1274,20 +1416,24 @@ static bool mpeg1_frame_time(struct parser_source *pin, const BYTE *data, uint32
                  if (pin->use_timecodes)
                      pin->timecode_trust = -1;
              }
@@ -208,7 +233,7 @@ index fa4e2d3..8773ff2 100644
              }
              else
                  pin->gop_valid = true;
-@@ -1492,6 +1616,20 @@ static void send_buffer(struct parser_source *pin, const struct wg_parser_buffer
+@@ -1492,6 +1638,20 @@ static void send_buffer(struct parser_source *pin, const struct wg_parser_buffer
      wg_parser_stream_release_buffer(pin->wg_stream);
  }
  
@@ -229,18 +254,21 @@ index fa4e2d3..8773ff2 100644
  /* A corrective seek for MPEG-1 video (see mpeg1_frame_time()), from the stream thread, with the
   * buffer released and the pin's flushing lock held. The downstream segment stays as it is:
   * nothing from the wrong place was delivered. */
-@@ -1547,6 +1685,10 @@ static DWORD CALLBACK stream_thread(void *arg)
+@@ -1547,6 +1707,13 @@ static DWORD CALLBACK stream_thread(void *arg)
              if (pin->reseek_pending)
                  parser_reseek(filter, pin);
          }
-+        else if (pin->seek_prerolled && pin->use_timecodes && !pin->timecode_checked && search_after_eos(filter, pin))
++        /* need_segment: the application's seek has delivered nothing yet, so timecode_checked is
++         * still the last segment's */
++        else if (pin->seek_prerolled && pin->use_timecodes && (pin->need_segment || !pin->timecode_checked)
++                && search_after_eos(filter, pin))
 +        {
 +            parser_reseek(filter, pin);
 +        }
          else
          {
              TRACE("Got EOS.\n");
-@@ -1661,6 +1803,8 @@ static void parser_destroy(struct strmbase_filter *iface)
+@@ -1661,6 +1828,8 @@ static void parser_destroy(struct strmbase_filter *iface)
  
      filter->streaming_cs.DebugInfo->Spare[0] = 0;
      DeleteCriticalSection(&filter->streaming_cs);
@@ -249,7 +277,7 @@ index fa4e2d3..8773ff2 100644
  
      strmbase_sink_cleanup(&filter->sink);
      strmbase_filter_cleanup(&filter->filter);
-@@ -1692,6 +1836,17 @@ static LONGLONG parser_seek_start_for(struct parser *filter, struct parser_sourc
+@@ -1692,6 +1861,17 @@ static LONGLONG parser_seek_start_for(struct parser *filter, struct parser_sourc
          TRACE_(x3media)("parser %p seeks untimed video straight to %s.\n", filter, debugstr_time(target));
          return target;
      }
@@ -267,7 +295,7 @@ index fa4e2d3..8773ff2 100644
      TRACE_(x3media)("parser %p seeks video to %s for a target of %s.\n", filter,
              debugstr_time(max(target - 15000000, 0)), debugstr_time(target));
      return max(target - 15000000, 0);
-@@ -1709,8 +1864,11 @@ static LONGLONG parser_seek_start(struct parser *filter, struct parser_source *p
+@@ -1709,8 +1889,11 @@ static LONGLONG parser_seek_start(struct parser *filter, struct parser_source *p
          filter->sources[i]->seek_prerolled = false;
          filter->sources[i]->reseeks = 0;
          filter->sources[i]->reseek_pending = false;
@@ -279,7 +307,7 @@ index fa4e2d3..8773ff2 100644
      return start;
  }
  
-@@ -1838,6 +1996,10 @@ static HRESULT parser_sink_connect(struct strmbase_sink *iface, IPin *peer, cons
+@@ -1838,6 +2021,10 @@ static HRESULT parser_sink_connect(struct strmbase_sink *iface, IPin *peer, cons
  
      IAsyncReader_Length(filter->reader, &file_size, &unused);
  
@@ -290,7 +318,7 @@ index fa4e2d3..8773ff2 100644
      filter->sink_connected = true;
      filter->read_thread = CreateThread(NULL, 0, read_thread, filter, 0, NULL);
  
-@@ -2000,6 +2162,8 @@ static HRESULT parser_create(BOOL output_compressed, struct parser **parser)
+@@ -2000,6 +2187,8 @@ static HRESULT parser_create(BOOL output_compressed, struct parser **parser)
  
      InitializeCriticalSectionEx(&object->streaming_cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
      object->streaming_cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": parser.streaming_cs");

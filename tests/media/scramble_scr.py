@@ -7,6 +7,8 @@ and one to 2828.3 on 2823.7, and a seek past about 3000 s found nothing at all. 
 not follow its pictures, not even in order. This moves every pack's SCR by its own clip's offset
 (clips of CLIP seconds, offsets cycling through OFFSETS), so the clock jumps back and forth at
 each clip boundary: seeks land in the wrong clip, before or after the target, or not at all.
+The last clips' clocks end up below the rest, so the demuxer's clock ends at 5.7 s and a seek to
+clip 6 or 7 finds nothing and ends the stream at once, as docking did in X3 with 0.1.21.
 
 Usage: python3 -I tests/media/scramble_scr.py IN.mpg OUT.mpg
 """
@@ -17,7 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from skew_scr import packs, read_scr, write_scr  # noqa: E402
 
 CLIP = 1.0
-OFFSETS = [0.0, 2.6, -1.4, 3.1, -1.9, 1.2, -0.8, 2.2]
+OFFSETS = [0.0, 2.6, -1.4, 1.5, -1.9, -0.3, -3.2, -4.4]
 
 
 def scramble(data):
