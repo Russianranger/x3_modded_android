@@ -75,11 +75,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install MinGW and Wine
-        timeout-minutes: 12
+        # 12 minutes was plenty until the runners' Ubuntu mirror slowed down (0.1.22: two runs
+        # timed out still downloading); retry stalled fetches rather than wait on them.
+        timeout-minutes: 30
         run: |
           sudo dpkg --add-architecture i386
-          sudo -E apt-get update -qq
-          sudo -E apt-get install -y -q -o Dpkg::Use-Pty=0 --no-install-recommends gcc-mingw-w64-i686 wine wine32:i386 wine64 xvfb xauth
+          sudo -E apt-get update -qq -o Acquire::Retries=3
+          sudo -E apt-get install -y -q -o Dpkg::Use-Pty=0 -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            --no-install-recommends gcc-mingw-w64-i686 wine wine32:i386 wine64 xvfb xauth
           wine --version
       - name: Build
         run: scripts/build_wintools.sh wintools-out
