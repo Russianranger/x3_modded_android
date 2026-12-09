@@ -1021,4 +1021,5 @@ before: 146 s, median 32).
   search has sixteen of them.
 - The profiler no longer stops when a sample's context does not arrive (in 0.1.21 it stopped
   after 41 s). It counts the sample as "without a context", moves on with a fresh worker, and
-  only counts a sample's hold when the thread really stopped.
+  only counts a sample's hold when the thread really stopped. A caller must now be an address
+  just after a call instruction, so that stale pointers left on the stack are not taken for one.

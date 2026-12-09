@@ -180,6 +180,27 @@ static void describe(HANDLE process, DWORD address, char *out, size_t size)
     else snprintf(out, size, "%s+0x%05lx", m->name, (unsigned long)(rva & ~0xfffu));
 }
 
+/* Whether address follows a call instruction, as a return address does: E8 rel32, FF /2 with a
+ * register, [register], [register+disp8], [register+disp32] or [disp32] operand. A stack holds
+ * stale pointers too (a CI run named GetTickCount, whose address a loop had left there, as the
+ * caller of strlen). */
+static BOOL is_return_address(HANDLE process, DWORD address)
+{
+    BYTE code[8];
+    int length;
+
+    if (address < 8 || !ReadProcessMemory(process, (void *)(ULONG_PTR)(address - 8), code, sizeof(code), NULL)) return FALSE;
+    if (code[3] == 0xe8) return TRUE;                                       /* call rel32 */
+    for (length = 2; length <= 7; length++) {
+        BYTE op = code[8 - length], modrm = code[8 - length + 1];
+        int mod = modrm >> 6, reg = (modrm >> 3) & 7, rm = modrm & 7, need;
+        if (op != 0xff || reg != 2) continue;
+        need = 2 + (rm == 4 && mod != 3) + (mod == 1 ? 1 : mod == 2 ? 4 : (mod == 0 && rm == 5) ? 4 : 0);
+        if (need == length) return TRUE;
+    }
+    return FALSE;
+}
+
 static void count(struct bucket *table, int *used, const char *key)
 {
     int i;
@@ -339,7 +360,7 @@ static DWORD WINAPI profile(void *param)
         snprintf(caller, sizeof(caller), "%s <- ?", key);
         for (i = 0; i < (int)(sampler->got / sizeof(DWORD)); i++) {
             struct module_info *m = module_at(sampler->stack[i]);
-            if (m && m != own) { describe(args->process, sampler->stack[i], here, sizeof(here)); snprintf(caller, sizeof(caller), "%.48s <- %.60s", key, here); break; }
+            if (m && m != own && is_return_address(args->process, sampler->stack[i])) { describe(args->process, sampler->stack[i], here, sizeof(here)); snprintf(caller, sizeof(caller), "%.48s <- %.60s", key, here); break; }
         }
         /* callers only for samples outside the program itself (module 0 is its image) */
         if (own && own != &modules_seen[0]) count(callers, &caller_count, caller);

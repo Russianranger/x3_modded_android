@@ -20,26 +20,30 @@ static int loaded(void)
     return GetModuleHandleW(L"rsaenh.dll") && GetModuleHandleW(L"crypt32.dll") && GetModuleHandleW(L"bcrypt.dll");
 }
 
-/* About six seconds: most of it in this program's own loop, the rest in msvcrt's strlen (called
- * through a pointer so the compiler cannot inline it). x3pin's profiler must find both. */
+/* About six seconds, alternating by the clock between this program's own loop (37 ms) and
+ * msvcrt's strlen (23 ms, called through a pointer so the compiler cannot inline it), so that each
+ * gets a fixed share however fast this Wine's strlen is: counted by calls, strlen got 12 % in one
+ * CI run and none of 29 samples in another. x3pin's profiler must find both. */
 static volatile unsigned int sink;
 static __attribute__((noinline)) unsigned int own_loop(unsigned int n)
 {
     unsigned int i, x = n;
-    for (i = 0; i < 200000; i++) x = x * 1664525u + 1013904223u;
+    for (i = 0; i < 20000; i++) x = x * 1664525u + 1013904223u;
     return x;
 }
 static int burn(void)
 {
     size_t (__cdecl *length)(const char *) = (void *)GetProcAddress(LoadLibraryA("msvcrt.dll"), "strlen");
     static char text[100000];
-    DWORD start = GetTickCount();
+    DWORD start = GetTickCount(), phase;
     MSG msg;
     memset(text, 'x', sizeof(text) - 1);
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
     while (GetTickCount() - start < 6000) {
-        sink += own_loop(sink);
-        sink += (unsigned int)length(text);
+        phase = GetTickCount();
+        while (GetTickCount() - phase < 37) sink += own_loop(sink);
+        phase = GetTickCount();
+        while (GetTickCount() - phase < 23) sink += (unsigned int)length(text);
     }
     return 0;
 }
